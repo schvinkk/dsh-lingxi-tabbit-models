@@ -163,10 +163,31 @@ pnpm run watch    # 改 src/ 时自动重建
 
 ## 参考
 
-- [lingxi2api-panel](https://github.com/)（Go，WPS 灵犀账号池 → OpenAI 兼容网关）
-- [tabbit2api](https://github.com/)（Python，Tabbit → OpenAI 兼容网关）
+- [ketion/lingxi2api-panel](https://github.com/ketion/lingxi2api-panel)（Go，WPS 灵犀账号池 → OpenAI 兼容网关）
+- [hoinata/tabbit2api](https://github.com/hoinata/tabbit2api)（Python，Tabbit → OpenAI 兼容网关）
 
 协议细节与上游实现对照阅读更省事；本插件是独立实现，只借用了公开可观察的请求形态。
+
+## 常见问题
+
+**装完没反应 / 模型列表里没有这几条线路？**
+bundle 形态需要**重启 web**（插件树在启动时组装）。另外 DSH 会校验插件内容：如果你手动改过安装目录里的文件，或插件升级后内容变了，DSH 会把它标记为“未批准”，需要在 **Settings → Plugins** 里重新批准一次。
+
+**海外版线路连不上？**
+海外版默认打 `https://lingxi.wps.cn`。如果你的账号站点不是这个（比如 WorkBuddy / CodeBuddy 域名），在面板的 `baseUrl` 字段里覆盖成实际域名即可。
+
+**凭据过期了？**
+灵犀的 `wps_sid`、Tabbit 的 `token` 都会过期。重新登录上游站点 → 复制新的 Cookie → 面板里「保存凭据」覆盖即可，不需要重装插件。
+
+**面板一直显示「读取中…」？**
+先在浏览器直接打开 <http://127.0.0.1:18632/api/dsh-lingxi-tabbit-models/status>：能返回 JSON 就说明插件正常，是浏览器到本机端口的网络问题；返回 401/404 才需要回头查插件是否装好。
+
+## 已验证环境
+
+- DSH `0.2.2-rc.5`，profile `web`
+- Node 侧接口冒烟：`/status`、`/providers`、`/models/<线路>`、`/accounts/<线路>`（增删）、`/v1/models`、`/v1/chat/completions`（流式 / 非流式）均返回预期
+- 面板：侧边栏入口渲染、三个线路卡片渲染、状态读取与凭据保存 / 删除按钮可用
+- 安装方式：`pnpm` 直接从 `github:schvinkk/dsh-lingxi-tabbit-models#main` 解析安装
 
 ## License
 
