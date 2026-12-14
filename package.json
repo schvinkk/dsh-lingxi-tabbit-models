@@ -1,0 +1,63 @@
+{
+  "name": "dsh-lingxi-tabbit-models",
+  "version": "0.1.0",
+  "description": "Account-backed LLM reverse proxy for WPS Lingxi and Tabbit",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/schvinkk/dsh-lingxi-tabbit-models.git"
+  },
+  "homepage": "https://github.com/schvinkk/dsh-lingxi-tabbit-models#readme",
+  "bugs": {
+    "url": "https://github.com/schvinkk/dsh-lingxi-tabbit-models/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "lingxi",
+    "wps",
+    "tabbit",
+    "llm",
+    "openai-compatible"
+  ],
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./client": "./lib/client.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "devDependencies": {
+    "esbuild": "0.27.7",
+    "@types/react": "~18.3.1",
+    "react": "^18.2.0"
+  },
+  "files": [
+    "lib/index.js",
+    "cordis.patch.yml",
+    "lib/client.js",
+    "docs/*.md",
+    "docs/screenshot.png",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "bundle": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "gates": "node scripts/gates/run.mjs"
+  }
+}

@@ -1,0 +1,516 @@
+/** The DSH LLM adapter that serves the three account-backed upstreams. */
+
+import { AccountStore } from './accounts.ts'
+import { UpstreamError } from './errors.ts'
+import { LINGXI_FALLBACK_MODELS, TABBIT_FALLBACK_MODELS, isPremiumTabbitModel } from './models.ts'
+import { toPromptMessages, toSinglePrompt } from './prompt.ts'
+import type { LingxiAccount, ModelEntry, ProviderRoute, TabbitAccount } from './types.ts'
+import {
+  LINGXI_CN_BASES,
+  LINGXI_GLOBAL_BASES,
+  basesFor,
+  createRun,
+  createSession,
+  listModels as listLingxiModels,
+  resolveBase,
+  streamChat as streamLingxiChat,
+} from './upstream/lingxi.ts'
+import { createRoom, listModels as listTabbitModels, streamChatV1, streamChatV3 } from './upstream/tabbit.ts'
+
+/** Display names of the provider routes. */
+export const ROUTE_LABELS: Record<ProviderRoute, string> = {
+  'lingxi-cn': 'WPS 灵犀（国内版）',
+  'lingxi-global': 'WPS 灵犀（海外版）',
+  tabbit: 'Tabbit 浏览器',
+}
+
+/** Token usage reported to the runtime. */
+export interface TokenUsageReport {
+  inputTokens: number
+  outputTokens: number
+  totalTokens?: number
+  cacheReadTokens?: number
+}
+
+/** Why a generation stopped. */
+export type FinishReport =
+  | { kind: 'stop' }
+  | { kind: 'max-tokens' }
+  | { kind: 'aborted'; failure: Error }
+  | { kind: 'error'; failure: Error }
+
+/** One streamed chunk of a generation. */
+export type StreamChunk =
+  | { type: 'block-start'; index: number; blockType: 'text' | 'reasoning' }
+  | { type: 'text-delta'; index: number; text: string }
+  | { type: 'reasoning-delta'; index: number; text: string }
+  | {
+    type: 'block-end'
+    index: number
+    block: { type: 'text'; text: string } | { type: 'reasoning'; text: string }
+  }
+  | { type: 'usage'; usage: TokenUsageReport }
+  | { type: 'finish'; reason: FinishReport }
+
+/** The generation options the runtime hands to an adapter. */
+export interface GenerateOptionsLike {
+  /** The provider route of this call. */
+  provider: string
+  /** The exact model id of this call. */
+  model: string
+  /** Optional system prompt. */
+  system?: string
+  /** The conversation so far. */
+  messages?: readonly unknown[]
+  /** Abort signal of the call. */
+  signal?: AbortSignal
+}
+
+/** One model entry in the catalog shape the runtime validates. */
+export interface LlmModelInfoLike {
+  /** The provider route that owns the model. */
+  provider: string
+  /** The exact model id. */
+  id: string
+  /** The display name. */
+  name: string
+  /** Optional description. */
+  description?: string
+}
+
+/** The exact-model metadata shape the runtime validates. */
+export interface LlmResolvedModelInfoLike {
+  /** The provider route that owns the model. */
+  provider: string
+  /** The exact model id. */
+  id: string
+  /** The display name. */
+  name: string
+  /** Optional description. */
+  description?: string
+  /** Optional context window. */
+  context?: { contextWindow: number }
+  /** Optional default output token budget. */
+  defaultMaxTokens?: number
+}
+
+/** The prepared call shape the runtime expects from an adapter. */
+export interface PreparedCallLike {
+  /** The resolved model metadata. */
+  model: LlmResolvedModelInfoLike
+  /** The dispatch entry point of this generation. */
+  stream: (options: GenerateOptionsLike) => AsyncIterable<StreamChunk>
+}
+
+/** The adapter surface the LLM runtime expects. */
+export interface AdapterLike {
+  /** Display metadata of one provider route. */
+  providerInfo(provider: string): { id: string; name: string }
+  /** The provider-owned retry policy; this adapter uses the runtime defaults. */
+  providerRetryPolicy(provider: string): undefined
+  /** Provider-side image pricing; this adapter declares none. */
+  imageRequestPricing(provider: string, model: string): undefined
+  /** The image projection this adapter sends upstream. */
+  imageRequestTarget(
+    provider: string,
+    model: string,
+    image: { width: number; height: number; bytes: number },
+  ): { width: number; height: number; maxBytes: number }
+  /** The models one provider route currently offers. */
+  listModels(provider: string): Promise<LlmModelInfoLike[]>
+  /** The metadata of one exact model. */
+  resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfoLike>
+  /** Bind the model metadata and the dispatch of one generation. */
+  prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedCallLike>
+  /** Stream one generation. */
+  stream(options: GenerateOptionsLike): AsyncIterable<StreamChunk>
+}
+
+/** Opens and closes the content blocks of one generation. */
+interface BlockEmitter {
+  /** Open a text block and stream one delta. */
+  emitText(text: string): Generator<StreamChunk>
+  /** Open a reasoning block and stream one delta. */
+  emitReasoning(text: string): Generator<StreamChunk>
+  /** Close every open block. */
+  close(): Generator<StreamChunk>
+}
+
+/**
+ * Build the block emitter of one generation.
+ * @returns the emitter.
+ */
+function createBlockEmitter(): BlockEmitter {
+  let nextIndex = 0
+  let textIndex: number | undefined
+  let reasoningIndex: number | undefined
+  let textBuffer = ''
+  let reasoningBuffer = ''
+  return {
+    *emitText(text: string): Generator<StreamChunk> {
+      if (textIndex === undefined) {
+        textIndex = nextIndex++
+        yield { type: 'block-start', index: textIndex, blockType: 'text' }
+      }
+      textBuffer += text
+      yield { type: 'text-delta', index: textIndex, text }
+    },
+    *emitReasoning(text: string): Generator<StreamChunk> {
+      if (reasoningIndex === undefined) {
+        reasoningIndex = nextIndex++
+        yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+      }
+      reasoningBuffer += text
+      yield { type: 'reasoning-delta', index: reasoningIndex, text }
+    },
+    *close(): Generator<StreamChunk> {
+      if (textIndex !== undefined) {
+        yield { type: 'block-end', index: textIndex, block: { type: 'text', text: textBuffer } }
+        textIndex = undefined
+        textBuffer = ''
+      }
+      if (reasoningIndex !== undefined) {
+        yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoningBuffer } }
+        reasoningIndex = undefined
+        reasoningBuffer = ''
+      }
+    },
+  }
+}
+
+/** Sessions and rooms are reused for a while: both upstreams bill by run, not by session. */
+const SESSION_TTL_MS = 10 * 60 * 1000
+/** One cached upstream session or room. */
+interface CachedSession {
+  /** The upstream session or room id. */
+  id: string
+  /** When the entry was written. */
+  at: number
+}
+
+/** Cache of upstream sessions and rooms, keyed by account and route. */
+const sessionCache = new Map<string, CachedSession>()
+
+/**
+ * Read a cached upstream session or room.
+ * @param key - the cache key.
+ * @returns the cached id, when the entry is still fresh.
+ */
+function readCachedSession(key: string): string | undefined {
+  const hit = sessionCache.get(key)
+  if (!hit) return undefined
+  if (Date.now() - hit.at > SESSION_TTL_MS) {
+    sessionCache.delete(key)
+    return undefined
+  }
+  return hit.id
+}
+
+/**
+ * Remember one upstream session or room.
+ * @param key - the cache key.
+ * @param id - the upstream id.
+ */
+function writeCachedSession(key: string, id: string): void {
+  sessionCache.set(key, { id, at: Date.now() })
+}
+
+/**
+ * Map an upstream finish reason to the runtime vocabulary.
+ * @param reason - the upstream reason.
+ * @returns the runtime finish reason.
+ */
+function mapFinishReason(reason: string): FinishReport {
+  if (reason === 'length' || reason === 'max_tokens' || reason === 'max-tokens') return { kind: 'max-tokens' }
+  return { kind: 'stop' }
+}
+
+/**
+ * Read the account of one route.
+ * @param store - the credential store.
+ * @param route - the provider route.
+ * @returns the stored account.
+ */
+async function requireAccount(store: AccountStore, route: ProviderRoute): Promise<LingxiAccount & TabbitAccount> {
+  const account = await store.read(route)
+  if (!account) {
+    throw new UpstreamError(`${ROUTE_LABELS[route]} 尚未登录：请在插件面板中粘贴账号凭据`, {
+      code: 'MISSING_CREDENTIAL',
+    })
+  }
+  return account as LingxiAccount & TabbitAccount
+}
+
+/**
+ * Stream one generation through the WPS Lingxi upstream.
+ * @param route - the provider route.
+ * @param store - the credential store.
+ * @param options - the generation options.
+ * @yields the runtime chunks of this generation.
+ */
+async function* streamLingxi(
+  route: ProviderRoute,
+  store: AccountStore,
+  options: GenerateOptionsLike,
+): AsyncGenerator<StreamChunk> {
+  const account = await requireAccount(store, route)
+  const defaults = route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES
+  const bases = basesFor(account, defaults)
+  const base = await resolveBase(account, bases, options.signal)
+  const messages = toPromptMessages(options)
+  const prompt = messages.map((message) => message.content).join('\n\n')
+
+  const cacheKey = `${route}:${account.sid}`
+  let sessionId = readCachedSession(cacheKey)
+  if (!sessionId) {
+    sessionId = await createSession(account, base, options.signal)
+    writeCachedSession(cacheKey, sessionId)
+  }
+  const run = await createRun(account, base, sessionId, options.model, prompt, options.signal)
+
+  const emitter = createBlockEmitter()
+  let finished = false
+  try {
+    for await (const event of streamLingxiChat({
+      account,
+      base,
+      sessionId,
+      runId: run.runId,
+      model: options.model,
+      messages,
+    }, options.signal)) {
+      if (event.type === 'text') {
+        yield* emitter.emitText(event.text)
+      } else if (event.type === 'reasoning') {
+        yield* emitter.emitReasoning(event.text)
+      } else if (event.type === 'usage') {
+        yield {
+          type: 'usage',
+          usage: {
+            inputTokens: event.usage.inputTokens,
+            outputTokens: event.usage.outputTokens,
+            totalTokens: event.usage.inputTokens + event.usage.outputTokens,
+            cacheReadTokens: event.usage.cachedTokens,
+          },
+        }
+      } else if (event.type === 'finish') {
+        yield* emitter.close()
+        yield { type: 'finish', reason: mapFinishReason(event.reason) }
+        finished = true
+        return
+      } else {
+        yield* emitter.close()
+        yield {
+          type: 'finish',
+          reason: { kind: 'error', failure: new UpstreamError(event.message, { code: 'UPSTREAM_ERROR' }) },
+        }
+        finished = true
+        return
+      }
+    }
+  } catch (error) {
+    yield* emitter.close()
+    if (options.signal?.aborted) {
+      yield { type: 'finish', reason: { kind: 'aborted', failure: error instanceof Error ? error : new Error(String(error)) } }
+      finished = true
+      return
+    }
+    throw error
+  }
+  if (!finished) {
+    yield* emitter.close()
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+/**
+ * Stream one generation through the Tabbit upstream.
+ * @param store - the credential store.
+ * @param options - the generation options.
+ * @yields the runtime chunks of this generation.
+ */
+async function* streamTabbit(
+  store: AccountStore,
+  options: GenerateOptionsLike,
+): AsyncGenerator<StreamChunk> {
+  const account = await requireAccount(store, 'tabbit')
+  const prompt = toSinglePrompt(options)
+  const cacheKey = `tabbit:${account.token}`
+  let roomId = readCachedSession(cacheKey)
+  if (!roomId) {
+    roomId = await createRoom(account, options.signal)
+    writeCachedSession(cacheKey, roomId)
+  }
+
+  const emitter = createBlockEmitter()
+  const events = isPremiumTabbitModel(options.model)
+    ? streamChatV3({ account, roomId, prompt, model: options.model }, options.signal)
+    : streamChatV1({ account, roomId, prompt, model: options.model }, options.signal)
+
+  try {
+    for await (const event of events) {
+      if (event.type === 'text') {
+        yield* emitter.emitText(event.text)
+      } else if (event.type === 'reasoning') {
+        yield* emitter.emitReasoning(event.text)
+      } else if (event.type === 'finish') {
+        yield* emitter.close()
+        yield { type: 'finish', reason: mapFinishReason(event.reason) }
+        return
+      } else {
+        yield* emitter.close()
+        yield {
+          type: 'finish',
+          reason: { kind: 'error', failure: new UpstreamError(event.message, { code: 'UPSTREAM_ERROR' }) },
+        }
+        return
+      }
+    }
+  } catch (error) {
+    yield* emitter.close()
+    if (options.signal?.aborted) {
+      yield { type: 'finish', reason: { kind: 'aborted', failure: error instanceof Error ? error : new Error(String(error)) } }
+      return
+    }
+    throw error
+  }
+  yield* emitter.close()
+  yield { type: 'finish', reason: { kind: 'stop' } }
+}
+
+/**
+ * Build the adapter of one provider route.
+ * @param route - the provider route.
+ * @param store - the credential store.
+ * @returns the adapter of that route.
+ */
+export function createAdapter(route: ProviderRoute, store: AccountStore): AdapterLike {
+  const adapter: AdapterLike = {
+    providerInfo(provider: string): { id: string; name: string } {
+      return { id: provider, name: ROUTE_LABELS[route] ?? provider }
+    },
+
+    providerRetryPolicy(): undefined {
+      return undefined
+    },
+
+    imageRequestPricing(): undefined {
+      return undefined
+    },
+
+    imageRequestTarget(
+      _provider: string,
+      _model: string,
+      image: { width: number; height: number; bytes: number },
+    ): { width: number; height: number; maxBytes: number } {
+      return { width: image.width, height: image.height, maxBytes: image.bytes }
+    },
+
+    async listModels(provider: string): Promise<LlmModelInfoLike[]> {
+      const models = await listRouteModels(route, store)
+      const seen = new Set<string>()
+      const out: LlmModelInfoLike[] = []
+      for (const model of models) {
+        if (!model.id || seen.has(model.id)) continue
+        seen.add(model.id)
+        out.push({
+          provider,
+          id: model.id,
+          name: model.name || model.id,
+          ...model.description === undefined ? {} : { description: model.description },
+        })
+      }
+      return out
+    },
+
+    async resolveModel(
+      provider: string,
+      model: string,
+      _signal?: AbortSignal,
+    ): Promise<LlmResolvedModelInfoLike> {
+      const entry = await findRouteModel(route, store, model)
+      const contextWindow = entry?.contextWindow
+      const maxTokens = entry?.maxTokens
+      return {
+        provider,
+        id: model,
+        name: entry?.name || model,
+        ...entry?.description === undefined ? {} : { description: entry.description },
+        ...typeof contextWindow === 'number' && Number.isInteger(contextWindow) && contextWindow > 0
+          ? { context: { contextWindow } }
+          : {},
+        ...typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0
+          ? { defaultMaxTokens: maxTokens }
+          : {},
+      }
+    },
+
+    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedCallLike> {
+      return {
+        model: await adapter.resolveModel(provider, model, signal),
+        stream: (options: GenerateOptionsLike) => adapter.stream(options),
+      }
+    },
+
+    stream(options: GenerateOptionsLike): AsyncIterable<StreamChunk> {
+      return route === 'tabbit' ? streamTabbit(store, options) : streamLingxi(route, store, options)
+    },
+  }
+  return adapter
+}
+
+/**
+ * Find one model entry of a route, preferring the offline catalog.
+ * @param route - the provider route.
+ * @param store - the credential store.
+ * @param model - the exact model id.
+ * @returns the matching catalog entry, when known.
+ */
+async function findRouteModel(
+  route: ProviderRoute,
+  store: AccountStore,
+  model: string,
+): Promise<ModelEntry | undefined> {
+  const fallback = route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS
+  const local = fallback.find((entry) => entry.id === model)
+  if (local) return local
+  const models = await listRouteModels(route, store)
+  return models.find((entry) => entry.id === model)
+}
+
+/**
+ * List the models one route currently offers.
+ * @param route - the provider route.
+ * @param store - the credential store.
+ * @returns the model entries; the offline catalog when the account cannot be reached.
+ */
+export async function listRouteModels(route: ProviderRoute, store: AccountStore): Promise<ModelEntry[]> {
+  const account = await store.read(route)
+  const fallback = route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS
+  if (!account) {
+    return [...fallback]
+  }
+  try {
+    const live = route === 'tabbit'
+      ? await listTabbitModels(account as TabbitAccount)
+      : await listLingxiModels(account as LingxiAccount, basesFor(account as LingxiAccount, route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES))
+    return mergeCatalogs(fallback, live)
+  } catch {
+    return [...fallback]
+  }
+}
+
+/**
+ * Merge the offline catalog with the live catalog of one account.
+ * @param fallback - the known models of the provider.
+ * @param live - the models reported by the upstream account.
+ * @returns the merged catalog; live entries win for the same model id.
+ */
+function mergeCatalogs(fallback: readonly ModelEntry[], live: readonly ModelEntry[]): ModelEntry[] {
+  const merged = new Map<string, ModelEntry>(fallback.map((model) => [model.id, { ...model }]))
+  for (const model of live) {
+    const known = merged.get(model.id)
+    merged.set(model.id, known ? { ...known, ...model } : { ...model })
+  }
+  return [...merged.values()]
+}
