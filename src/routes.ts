@@ -7,6 +7,7 @@ import { ROUTE_LABELS, createAdapter, listRouteModels } from './adapter.ts'
 import { UpstreamError } from './errors.ts'
 import { LOGIN_SPECS, LoginManager } from './login/session.ts'
 import { PROVIDER_ROUTES, type ProviderRoute } from './types.ts'
+import { PLUGIN_VERSION } from './attribution.ts'
 
 /** Base path of every management endpoint. */
 export const API_BASE = '/api/dsh-lingxi-tabbit-models'
@@ -185,7 +186,7 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
     handler: async (_req: IncomingMessage, res: ServerResponse) => {
       const accounts = []
       for (const route of PROVIDER_ROUTES) accounts.push(await describeAccount(route, store))
-      sendJson(res, 200, { version: '0.1.0', accounts, routes: PROVIDER_ROUTES })
+      sendJson(res, 200, { version: PLUGIN_VERSION, accounts, routes: PROVIDER_ROUTES })
     },
   }))
 

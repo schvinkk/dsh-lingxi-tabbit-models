@@ -16,7 +16,7 @@ export const HARNESS_PRODUCT = 'deepseek-harness'
 export const HARNESS_URL = 'https://github.com/deepseek-ai/deepseek-harness'
 
 /** Plugin version, used so upstream logs can name the integration. */
-export const PLUGIN_VERSION = '0.1.0'
+export const PLUGIN_VERSION = '0.1.2'
 
 /**
  * Build the attribution value sent on every upstream request.

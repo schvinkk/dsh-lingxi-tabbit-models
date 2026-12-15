@@ -1,9 +1,13 @@
 {
   "name": "dsh-lingxi-tabbit-models",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Account-backed LLM reverse proxy for WPS Lingxi and Tabbit",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": ">=0.0.1-rc.5"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/schvinkk/dsh-lingxi-tabbit-models.git"
