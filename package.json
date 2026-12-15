@@ -1,6 +1,6 @@
 {
   "name": "dsh-lingxi-tabbit-models",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Account-backed LLM reverse proxy for WPS Lingxi and Tabbit",
   "license": "MIT",
   "type": "module",

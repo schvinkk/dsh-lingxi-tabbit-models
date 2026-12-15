@@ -446,15 +446,15 @@ function dashboardHtml(): string {
 </head>
 <body>
 <h1>灵犀 / Tabbit 模型</h1>
-<p class="sub">粘贴你自己的账号凭据即可使用 WPS 灵犀（国内版 / 海外版）与 Tabbit 内置模型。凭据只保存在本机。</p>
+<p class="sub">点「一键登录」即可接入 WPS 灵犀（国内版）、MuseWork（WPS 灵犀国际版）与 Tabbit 内置模型。凭据只保存在本机。</p>
 <div id="root"></div>
 <script>
 const BASE = ${JSON.stringify(API_BASE)};
 const ROUTES = [
   { id: 'lingxi-cn', label: 'WPS 灵犀（国内版）', fields: ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl'],
     hint: 'wps_sid：浏览器登录 lingxi.kdocs.cn 后，Cookie 中 wps_sid 的值；cookie：整条 Cookie 字符串（可选）。' },
-  { id: 'lingxi-global', label: 'WPS 灵犀（海外版）', fields: ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl'],
-    hint: '海外版账号的 wps_sid；baseUrl 可填 https://lingxi.wps.cn 或对应的海外站点。' },
+  { id: 'lingxi-global', label: 'MuseWork（WPS 灵犀国际版）', fields: ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl'],
+    hint: 'MuseWork（museai.im）登录后的 wps_sid；baseUrl 默认 https://lingxi.wps.cn。' },
   { id: 'tabbit', label: 'Tabbit 浏览器', fields: ['token', 'sessionToken', 'deviceId', 'clientId', 'baseUrl'],
     hint: 'token：web.tabbit.com 的 token Cookie（JWT）；sessionToken：next-auth.session-token。' },
 ];

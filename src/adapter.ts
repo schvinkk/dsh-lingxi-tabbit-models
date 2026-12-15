@@ -20,7 +20,7 @@ import { createRoom, listModels as listTabbitModels, streamChatV1, streamChatV3 
 /** Display names of the provider routes. */
 export const ROUTE_LABELS: Record<ProviderRoute, string> = {
   'lingxi-cn': 'WPS 灵犀（国内版）',
-  'lingxi-global': 'WPS 灵犀（海外版）',
+  'lingxi-global': 'MuseWork（WPS 灵犀国际版）',
   tabbit: 'Tabbit 浏览器',
 }
 

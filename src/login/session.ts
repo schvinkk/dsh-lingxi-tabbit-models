@@ -97,11 +97,11 @@ export const LOGIN_SPECS: Record<ProviderRoute, LoginSpec> = {
     hint: '点「一键登录」会打开 WPS 灵犀官方登录页，登录成功后自动接入。',
   },
   'lingxi-global': {
-    url: 'https://lingxi.wps.cn/',
-    domains: ['wps.cn', 'wps.com', 'kdocs.cn'],
+    url: 'https://museai.im/en-US/login',
+    domains: ['museai.im', 'wps.cn', 'wps.com', 'kdocs.cn'],
     names: ['wps_sid', 'wpsua', 'csrf', 'uid'],
     required: 'wps_sid',
-    hint: '点「一键登录」会打开海外版 WPS 灵犀官方登录页，登录成功后自动接入。',
+    hint: '点「一键登录」会打开 MuseWork（WPS 灵犀国际版）官方登录页，登录成功后自动接入。',
   },
   tabbit: {
     url: 'https://web.tabbit.com/',
