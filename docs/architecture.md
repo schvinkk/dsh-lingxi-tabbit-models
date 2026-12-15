@@ -39,6 +39,28 @@
 | `src/sse.ts` | 极简 SSE 读取器 |
 | `src/errors.ts` | 上游错误与状态分类 |
 | `src/attribution.ts` | 归属头（DSH 要求每次上游请求都带） |
+| `src/login/session.ts` | 登录会话状态机：复用 → 打开官方页 → 轮询 Cookie → 上游校验 → 写凭据库 |
+| `src/login/tabbit.ts` | Tabbit 浏览器通道：调用官方 `tabbit-cli.exe` 打开登录页、读取浏览器上下文 Cookie |
+| `src/login/browser.ts` | 独立浏览器通道：拉起 Chrome / Edge（专用 profile + 随机调试端口），CDP `Network.getAllCookies` 读 Cookie |
+
+## 一键登录的时序
+
+```
+面板「一键登录」
+      │  POST /accounts/<线路>/login
+      ▼
+LoginManager.start(route)
+      │
+      ├─ tabbit 通道 ──► 读 Tabbit 浏览器 Cookie
+      │        ├─ 已登录 ──► 上游校验 ──► 写 ctx.credentials ──► done
+      │        └─ 未登录 ──► 在 Tabbit 里打开官方登录页 ──► 每 2s 轮询 Cookie
+      │
+      └─ 兜底：独立浏览器通道 ──► 拉起 Chrome/Edge ──► 每 2s 轮询 CDP Cookie
+               └─ 上游校验不通过 ──► 丢弃（不写库），提示重新登录
+```
+
+两条通道拿到 Cookie 后都走同一个 `verifyAccount()` 关卡：灵犀查余额接口、Tabbit 查模型接口，
+上游认可才写入 `ctx.credentials`，因此无效登录态不会污染凭据库。
 
 ## 关键设计决定
 

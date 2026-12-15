@@ -50,3 +50,14 @@
 
 > 已知环境问题：本机 Tabbit 浏览器的 loopback 网络层故障，页面内 `fetch` 到 `127.0.0.1:18632` 会一直挂起（DSH 自带的其它接口同样受影响），与本插件无关；Node 侧与 Playwright 的 request 上下文访问同一接口均为 200。
 
+## 阶段 7：一键登录（官方页面授权）
+
+- [x] 登录会话模型：`src/login/session.ts`（状态机 `starting → waiting/need_login → done｜error｜timeout｜closed｜canceled`，10 分钟上限，每 2 秒轮询）
+- [x] Tabbit 复用路径：`src/login/tabbit.ts` 走官方 `tabbit-cli.exe`（不依赖 `dsh-tabbit` 插件）；已登录则直接复用会话，未登录则在 Tabbit 里打开官方登录页
+- [x] 独立窗口路径：`src/login/browser.ts` 拉起 Chrome / Edge（插件专用 profile 目录 + 随机调试端口），通过 CDP `Network.getAllCookies` 读 Cookie
+- [x] 凭据白名单：灵犀 `wps_sid` / `wpsua` / `csrf` / `uid`；Tabbit `token` / `next-auth.session-token` / `user_id` / `device_id`
+- [x] 校验关卡：抓到 Cookie 后先向上游打一次真实接口（灵犀查余额、Tabbit 查模型），**上游认了才写入凭据库**
+- [x] HTTP 接口：`POST /accounts/<线路>/login`（body `mode=auto|tabbit|browser`）、`GET /accounts/<线路>/login[/<会话 id>]`、`DELETE /accounts/<线路>/login`、`GET /login-info`
+- [x] 面板：一键登录 / 独立窗口登录 / 打开官网 / 取消 + 2 秒轮询状态，保留手动粘贴作为兜底
+- [x] 实测：Tabbit 复用路径端到端通过（捕获 token → 上游校验通过 → 入库）；独立窗口路径可拉起 Edge 并读取 Cookie；伪造的 `wps_sid` 被校验拦下、未入库
+

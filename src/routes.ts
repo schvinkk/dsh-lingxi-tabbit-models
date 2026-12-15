@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { AccountStore } from './accounts.ts'
 import { ROUTE_LABELS, createAdapter, listRouteModels } from './adapter.ts'
 import { UpstreamError } from './errors.ts'
+import { LOGIN_SPECS, LoginManager } from './login/session.ts'
 import { PROVIDER_ROUTES, type ProviderRoute } from './types.ts'
 
 /** Base path of every management endpoint. */
@@ -124,12 +125,58 @@ function splitModel(model: string): { provider: ProviderId; model: string } | { 
 }
 
 /**
+ * Handle the login endpoints of one route.
+ *
+ * `POST /accounts/<route>/login` starts a login session, `GET` reads the
+ * current session (or one session by id), and `DELETE` cancels it.
+ * @param req - the incoming request.
+ * @param res - the response to write.
+ * @param login - the login session manager.
+ * @param route - the provider route.
+ * @param rest - the path segments after the account id.
+ */
+async function handleLogin(
+  req: IncomingMessage,
+  res: ServerResponse,
+  login: LoginManager,
+  route: ProviderRoute,
+  rest: string,
+): Promise<void> {
+  const spec = LOGIN_SPECS[route]
+  const sessionId = rest.startsWith('login/') ? decodeURIComponent(rest.slice('login/'.length)) : undefined
+  if (req.method === 'POST' && !sessionId) {
+    const body = await readJsonBody(req)
+    const requested = typeof body.mode === 'string' ? body.mode : 'auto'
+    const mode = requested === 'tabbit' || requested === 'browser' ? requested : 'auto'
+    const session = await login.start(route, mode)
+    sendJson(res, 200, { session, url: spec.url, hint: spec.hint })
+    return
+  }
+  if (req.method === 'GET') {
+    const session = sessionId ? login.view(sessionId) : login.viewForRoute(route)
+    sendJson(res, 200, { session: session ?? null, url: spec.url, hint: spec.hint })
+    return
+  }
+  if (req.method === 'DELETE') {
+    if (sessionId) login.cancel(sessionId)
+    else {
+      const current = login.viewForRoute(route)
+      if (current) login.cancel(current.id)
+    }
+    sendJson(res, 200, { cancelled: true })
+    return
+  }
+  sendJson(res, 405, { error: 'method not allowed' })
+}
+
+/**
  * Register every route of the plugin.
  * @param ctx - the plugin context.
  * @param store - the credential store.
+ * @param login - the login session manager.
  * @returns the disposer of every registered route.
  */
-export function registerRoutes(ctx: any, store: AccountStore): () => void {
+export function registerRoutes(ctx: any, store: AccountStore, login: LoginManager): () => void {
   const disposers: (() => void)[] = []
 
   disposers.push(ctx.webServer.register({
@@ -155,14 +202,29 @@ export function registerRoutes(ctx: any, store: AccountStore): () => void {
   }))
 
   disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: `${API_BASE}/login-info`,
+    handler: async (_req: IncomingMessage, res: ServerResponse) => {
+      sendJson(res, 200, { routes: login.describeAll() })
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
     kind: 'prefix',
     path: `${API_BASE}/accounts`,
     handler: async (req: IncomingMessage, res: ServerResponse) => {
       const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
-      const id = decodeURIComponent(pathname.slice(`${API_BASE}/accounts`.length).replace(/^\//, '').split('/')[0] ?? '')
+      const tail = pathname.slice(`${API_BASE}/accounts`.length).replace(/^\//, '')
+      const segments = tail.split('/')
+      const id = decodeURIComponent(segments[0] ?? '')
+      const rest = segments.slice(1).join('/')
       const route = asRoute(id)
       if (!route) {
         sendJson(res, 404, { error: `unknown account: ${id}` })
+        return
+      }
+      if (rest === 'login' || rest.startsWith('login/')) {
+        await handleLogin(req, res, login, route, rest)
         return
       }
       if (req.method === 'DELETE') {

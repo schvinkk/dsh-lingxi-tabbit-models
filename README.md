@@ -21,16 +21,17 @@
 装好之后：
 
 - DSH 的模型下拉里会多出三条线路，模型列表在账号可用时取自上游实时接口；
-- 面板里粘贴凭据 → 保存 → 立刻能用；
+- 面板里点「**一键登录**」→ 跳到官方站点用你自己的账号登录 → 插件自动把会话存进凭据库；
 - 额外附带一个 **OpenAI 兼容接口**，可以拿任何 OpenAI SDK / curl 直接调。
 
 > 凭据只存在本机 DSH 的凭据存储里（`ctx.credentials`，`dsh-lingxi-tabbit-models/<线路>` 记录），不写进仓库、不上传第三方。
+> 插件不接触你的密码：登录始终发生在官方页面里，插件只读取登录成功后的会话 Cookie。
 
 ## 面板长这样
 
 ![DSH 里的「灵犀 / Tabbit 模型」面板](docs/screenshot.png)
 
-三条线路各一张卡片：粘贴凭据 → 保存凭据 → 刷新模型看当前可用模型。
+三条线路各一张卡片：点「一键登录」自动授权，或手动粘贴凭据 → 保存凭据 → 刷新模型看当前可用模型。
 
 ## 安装
 
@@ -55,13 +56,27 @@ dsh plugin --profile web add .
 
 左侧边栏出现「**灵犀 / Tabbit 模型**」图标，点开就是面板：
 
-- 三个账号卡片，各自粘贴凭据 → 「保存凭据」；
+- 每个账号卡片顶部是「**一键登录**」：点一下插件就会打开官方登录页，你登录完自动接入；
+- 「**独立窗口登录**」：不想在 Tabbit 里登录时，用独立的 Chrome / Edge 窗口登录；
 - 「刷新模型」看这条线路当前能用的模型；
 - 「删除凭据」清掉本机保存的账号。
 
 面板打不开时，也可以直接访问 <http://127.0.0.1:18632/api/dsh-lingxi-tabbit-models/dashboard>（纯 HTML 版，功能一样）。
 
-## 怎么拿凭据
+## 一键登录是怎么工作的
+
+点「一键登录」之后，插件按下面的顺序来：
+
+1. **先复用 Tabbit 浏览器**：如果你已经在 Tabbit 浏览器里登录过，插件直接读取那个浏览器的会话 Cookie —— 不用开窗口、不用再登录；
+2. **没有现成登录态**：插件在 Tabbit 浏览器里打开官方登录页（<https://lingxi.kdocs.cn>、<https://lingxi.wps.cn>、<https://web.tabbit.com>），你切到那个标签页完成登录即可，插件每 2 秒自动检测一次；
+3. **Tabbit 不可用时**：插件开一个独立的 Chrome / Edge 窗口（用的是插件专用配置目录，不碰你日常浏览器的数据），在里面完成登录；
+4. **最后一步是校验**：抓到 Cookie 后插件会真的向上游打一次接口验证，**只有上游认这个登录态才会保存**。无效的登录态会被丢弃，不会写进凭据库。
+
+所以完整流程就是：**跳转官方网址 → 你自己登录授权 → 插件自动接管会话**。插件全程不会索取你的密码。
+
+手动方式依然保留（下面的「怎么拿凭据」），适合浏览器被禁用、或想在别的设备上复用 Cookie 的场景。
+
+## 怎么拿凭据（手动方式）
 
 ### WPS 灵犀
 
@@ -72,7 +87,7 @@ dsh plugin --profile web add .
 
 也可以把整条 Cookie 直接粘到 `完整 Cookie` 字段，插件会和 `wps_sid` 合并。
 
-> 灵犀会话与设备指纹绑定。换了设备指纹要重新粘贴凭据；凭据过期（通常是 `wps_sid` 失效）同样重新粘贴即可。
+> 灵犀会话与设备指纹绑定。换了设备指纹要重新粘贴凭据；凭据过期（通常是 `wps_sid` 失效）同样重新粘贴即可，或者再点一次「一键登录」。
 
 ### Tabbit
 
@@ -97,6 +112,11 @@ dsh plugin --profile web add .
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/dsh-lingxi-tabbit-models/status` | 三条线路的账号状态（不含任何密钥） |
+| `GET` | `/api/dsh-lingxi-tabbit-models/login-info` | 每条线路的官方登录地址与提示 |
+| `POST` | `/api/dsh-lingxi-tabbit-models/accounts/<线路>/login` | 开始一次登录会话（body 可选 `{"mode":"tabbit"｜"browser"｜"auto"}`） |
+| `GET` | `/api/dsh-lingxi-tabbit-models/accounts/<线路>/login` | 查询当前登录会话状态 |
+| `GET` | `/api/dsh-lingxi-tabbit-models/accounts/<线路>/login/<会话 id>` | 查询指定登录会话状态 |
+| `DELETE` | `/api/dsh-lingxi-tabbit-models/accounts/<线路>/login` | 取消当前登录会话 |
 | `GET` | `/api/dsh-lingxi-tabbit-models/models/<线路>` | 该线路的模型列表 |
 | `POST` | `/api/dsh-lingxi-tabbit-models/accounts/<线路>` | 保存凭据（JSON 字段见面板） |
 | `DELETE` | `/api/dsh-lingxi-tabbit-models/accounts/<线路>` | 删除凭据 |
@@ -135,6 +155,9 @@ src/upstream/lingxi.ts  灵犀协议：session → run → chat completions（SS
 src/upstream/tabbit.ts  Tabbit 协议：room → v1/v3 completion（SSE）
 src/accounts.ts     凭据存储（ctx.credentials）
 src/routes.ts       管理接口 + OpenAI 兼容接口 + 独立面板
+src/login/browser.ts  独立浏览器窗口：拉起 Chromium + CDP 读 Cookie
+src/login/tabbit.ts   Tabbit 浏览器：官方 CLI 驱动，读取/打开登录页
+src/login/session.ts  登录会话：复用 → 打开官方页 → 轮询 → 校验 → 落库
 src/client/         浏览器面板（侧边栏图标 + 完整页面）
 ```
 
@@ -143,6 +166,7 @@ src/client/         浏览器面板（侧边栏图标 + 完整页面）
 ## 合规与边界（请认真读）
 
 - 这个插件 **只使用你自己的账号**，不提供、不内置、不共享任何账号或凭据；凭据永远留在本机。
+- 一键登录把登录动作 **交给你在官方页面上完成**：插件不索取密码、不读取输入框内容，只拿登录成功后的会话 Cookie。
 - 灵犀与 Tabbit 都是按账号积分 / 会员权益计费的，插件只是替你调用你自己的账号，**产生的消耗算在你头上**。
 - 灵犀的 `wps_sid`、Tabbit 的 `token` 属于账号登录态，**不要**提交到任何仓库、issue 或聊天里。
 - 自动化调用上游可能违反其服务条款，请自行评估风险；条款变化时这个插件也可能随时失效。
@@ -177,7 +201,16 @@ bundle 形态需要**重启 web**（插件树在启动时组装）。另外 DSH 
 海外版默认打 `https://lingxi.wps.cn`。如果你的账号站点不是这个（比如 WorkBuddy / CodeBuddy 域名），在面板的 `baseUrl` 字段里覆盖成实际域名即可。
 
 **凭据过期了？**
-灵犀的 `wps_sid`、Tabbit 的 `token` 都会过期。重新登录上游站点 → 复制新的 Cookie → 面板里「保存凭据」覆盖即可，不需要重装插件。
+灵犀的 `wps_sid`、Tabbit 的 `token` 都会过期。点一次「一键登录」重新授权即可（会优先复用你已经登录的浏览器），或者复制新的 Cookie 用「保存凭据」覆盖，不需要重装插件。
+
+**点「一键登录」后没反应？**
+- 先看面板上那行状态文字：它会告诉你走的是哪条路径（复用 Tabbit / 独立窗口）和当前进度；
+- 「已在 Tabbit 浏览器中打开登录页」→ 去 Tabbit 浏览器里切到那个标签页完成登录，插件会自动检测；
+- 「没有找到 Chrome / Edge 浏览器」→ 装一个 Chrome 或 Edge，或改用手动粘贴；
+- 独立窗口用插件专用配置目录，不会影响你日常浏览器的登录态；日志在 `<DSH_HOME>/plugin-data/dsh-lingxi-tabbit-models/browser-profile/<线路>/launch.log`。
+
+**一键登录会不会把我的密码泄露？**
+不会。插件从不读取、传输或保存密码 —— 登录输入框在官方页面上，插件只在你登录成功之后读取该站点的会话 Cookie，并且只在本地凭据库里保存。
 
 **面板一直显示「读取中…」？**
 先在浏览器直接打开 <http://127.0.0.1:18632/api/dsh-lingxi-tabbit-models/status>：能返回 JSON 就说明插件正常，是浏览器到本机端口的网络问题；返回 401/404 才需要回头查插件是否装好。
@@ -187,6 +220,7 @@ bundle 形态需要**重启 web**（插件树在启动时组装）。另外 DSH 
 - DSH `0.2.2-rc.5`，profile `web`
 - Node 侧接口冒烟：`/status`、`/providers`、`/models/<线路>`、`/accounts/<线路>`（增删）、`/v1/models`、`/v1/chat/completions`（流式 / 非流式）均返回预期
 - 面板：侧边栏入口渲染、三个线路卡片渲染、状态读取与凭据保存 / 删除按钮可用
+- 一键登录：Tabbit 浏览器复用路径实测通过（复用现有登录态 → 上游接口校验通过 → 凭据入库）；独立窗口路径实测可拉起 Edge 并读取 Cookie；无效登录态会被校验拦下、不写入凭据库
 - 安装方式：`pnpm` 直接从 `github:schvinkk/dsh-lingxi-tabbit-models#main` 解析安装
 
 ## License

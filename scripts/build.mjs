@@ -17,6 +17,7 @@ const nodeConfig = {
   format: 'esm',
   target: ['es2022'],
   bundle: true,
+  charset: 'utf8',
   logLevel: 'info',
 }
 
@@ -27,6 +28,7 @@ const clientConfig = {
   format: 'cjs',
   target: ['es2020'],
   bundle: true,
+  charset: 'utf8',
   jsx: 'automatic',
   external: [
     'react',
