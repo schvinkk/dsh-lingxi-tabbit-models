@@ -67,11 +67,12 @@ interface LoginInfo {
 const TERMINAL_STATES = ['done', 'timeout', 'closed', 'error', 'canceled']
 
 /** The editable fields of one account. */
-const ACCOUNTS: { id: string; label: string; intro: string; fields: FieldSpec[] }[] = [
+const ACCOUNTS: { id: string; label: string; intro: string; url: string; fields: FieldSpec[] }[] = [
   {
     id: 'lingxi-cn',
     label: 'WPS 灵犀（国内版）',
     intro: '官方站点 https://lingxi.kdocs.cn 。点「一键登录」会自动打开登录窗口，登录成功后自动接入；也可手动粘贴 wps_sid。',
+    url: 'https://lingxi.kdocs.cn/',
     fields: [
       { key: 'sid', label: 'wps_sid', hint: '形如 wps_sid=xxxx 里的 xxxx 部分' },
       { key: 'cookie', label: '完整 Cookie（可选）', hint: '整条 Cookie 字符串，会与 wps_sid 合并' },
@@ -84,6 +85,7 @@ const ACCOUNTS: { id: string; label: string; intro: string; fields: FieldSpec[] 
     id: 'lingxi-global',
     label: 'MuseWork（WPS 灵犀国际版）',
     intro: '官方站点 https://museai.im 。点「一键登录」会打开 MuseWork 登录页，登录成功后自动接入。',
+    url: 'https://museai.im/en-US/login',
     fields: [
       { key: 'sid', label: 'wps_sid', hint: 'MuseWork 登录后的 wps_sid 值' },
       { key: 'cookie', label: '完整 Cookie（可选）', hint: '整条 Cookie 字符串' },
@@ -96,6 +98,7 @@ const ACCOUNTS: { id: string; label: string; intro: string; fields: FieldSpec[] 
     id: 'tabbit',
     label: 'Tabbit 浏览器',
     intro: '官方站点 https://web.tabbit.com 。点「一键登录」会打开登录窗口；插件会读取 token（JWT）与 next-auth.session-token。',
+    url: 'https://web.tabbit.com/',
     fields: [
       { key: 'token', label: 'token', hint: '名为 token 的 Cookie 值（三段 JWT）' },
       { key: 'sessionToken', label: 'next-auth.session-token（可选）', hint: 'NextAuth 会话令牌' },
@@ -374,7 +377,7 @@ export function Dashboard(): JSX.Element {
               <button style={buttonStyle} disabled={busy[account.id]} onClick={() => void startLogin(account.id, 'browser')}>
                 独立窗口登录
               </button>
-              <a style={linkStyle} href={session?.url ?? info?.url ?? '#'} target="_blank" rel="noreferrer">
+              <a style={linkStyle} href={session?.url ?? info?.url ?? account.url} target="_blank" rel="noreferrer">
                 打开官网
               </a>
               {running ? (
