@@ -24,6 +24,9 @@ export const ROUTE_LABELS: Record<ProviderRoute, string> = {
   tabbit: 'Tabbit 浏览器',
 }
 
+/** Local context budget for Tabbit models when the catalog reports none. */
+export const DEFAULT_TABBIT_CONTEXT_WINDOW = 131_072
+
 /** Token usage reported to the runtime. */
 export interface TokenUsageReport {
   inputTokens: number
@@ -407,7 +410,13 @@ export function createAdapter(route: ProviderRoute, store: AccountStore): Adapte
     },
 
     async listModels(provider: string): Promise<LlmModelInfoLike[]> {
-      const models = await listRouteModels(route, store)
+      let models: ModelEntry[]
+      try {
+        models = await listRouteModels(route, store)
+      } catch {
+        // 账号存在但上游拒绝（401/429 等）时不回退到内置目录，避免把假列表当可用模型。
+        models = (await store.read(route)) ? [] : [...(route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS)]
+      }
       const seen = new Set<string>()
       const out: LlmModelInfoLike[] = []
       for (const model of models) {
@@ -429,16 +438,20 @@ export function createAdapter(route: ProviderRoute, store: AccountStore): Adapte
       _signal?: AbortSignal,
     ): Promise<LlmResolvedModelInfoLike> {
       const entry = await findRouteModel(route, store, model)
-      const contextWindow = entry?.contextWindow
+      const configured = entry?.contextWindow
+      // Tabbit catalogs usually omit context capacity, which makes DSH's model
+      // switch fail with MODEL_SWITCH_COMPACTION_FAILED. Fall back to a local
+      // budget so switching always has a positive contextWindow.
+      const contextWindow = typeof configured === 'number' && Number.isInteger(configured) && configured > 0
+        ? configured
+        : route === 'tabbit' ? DEFAULT_TABBIT_CONTEXT_WINDOW : undefined
       const maxTokens = entry?.maxTokens
       return {
         provider,
         id: model,
         name: entry?.name || model,
         ...entry?.description === undefined ? {} : { description: entry.description },
-        ...typeof contextWindow === 'number' && Number.isInteger(contextWindow) && contextWindow > 0
-          ? { context: { contextWindow } }
-          : {},
+        ...contextWindow !== undefined ? { context: { contextWindow } } : {},
         ...typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0
           ? { defaultMaxTokens: maxTokens }
           : {},
@@ -472,17 +485,26 @@ async function findRouteModel(
   model: string,
 ): Promise<ModelEntry | undefined> {
   const fallback = route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS
-  const local = fallback.find((entry) => entry.id === model)
-  if (local) return local
-  const models = await listRouteModels(route, store)
-  return models.find((entry) => entry.id === model)
+  let models: ModelEntry[] = []
+  try {
+    models = await listRouteModels(route, store)
+  } catch {
+    models = []
+  }
+  const entry = models.find((item) => item.id === model)
+  if (entry) return entry
+  return fallback.find((item) => item.id === model)
 }
 
 /**
  * List the models one route currently offers.
+ *
+ * When an account is stored the live catalog is authoritative: a 401/429 or
+ * network failure is thrown instead of silently returning the offline list,
+ * so the caller can show the real error.
  * @param route - the provider route.
  * @param store - the credential store.
- * @returns the model entries; the offline catalog when the account cannot be reached.
+ * @returns the model entries; the offline catalog when no account is stored.
  */
 export async function listRouteModels(route: ProviderRoute, store: AccountStore): Promise<ModelEntry[]> {
   const account = await store.read(route)
@@ -490,14 +512,10 @@ export async function listRouteModels(route: ProviderRoute, store: AccountStore)
   if (!account) {
     return [...fallback]
   }
-  try {
-    const live = route === 'tabbit'
-      ? await listTabbitModels(account as TabbitAccount)
-      : await listLingxiModels(account as LingxiAccount, basesFor(account as LingxiAccount, route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES))
-    return mergeCatalogs(fallback, live)
-  } catch {
-    return [...fallback]
-  }
+  const live = route === 'tabbit'
+    ? await listTabbitModels(account as TabbitAccount)
+    : await listLingxiModels(account as LingxiAccount, basesFor(account as LingxiAccount, route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES))
+  return mergeCatalogs(fallback, live)
 }
 
 /**

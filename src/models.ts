@@ -38,6 +38,8 @@ export const TABBIT_FALLBACK_MODELS: readonly ModelEntry[] = [
  */
 export const TABBIT_DISPLAY_NAME_IDS: Readonly<Record<string, string>> = {
   '默认': 'best',
+  // 国际站把默认模型显示为 Default，提交值也必须是 Default（小写 default 会被拒）。
+  'Default': 'Default',
   'Kimi-K3': 'kimi-k3',
   'LongCat-2.0': 'longcat-2-0',
   'GLM-5.2': 'glm-5-2',

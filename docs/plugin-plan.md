@@ -61,3 +61,13 @@
 - [x] 面板：一键登录 / 独立窗口登录 / 打开官网 / 取消 + 2 秒轮询状态，保留手动粘贴作为兜底
 - [x] 实测：Tabbit 复用路径端到端通过（捕获 token → 上游校验通过 → 入库）；独立窗口路径可拉起 Edge 并读取 Cookie；伪造的 `wps_sid` 被校验拦下、未入库
 
+
+## 阶段 8：Tabbit 国际站修复（issue #1，0.1.3）
+
+- [x] 登录与 Cookie 识别同时接受 `tabbit.com` 与 `tabbit.ai`，登录页改 `https://web.tabbit.com/login`；捕获到 `.ai` 域 Cookie 时账号自动带 `baseUrl=https://web.tabbit.ai`
+- [x] 模型目录改用 `scene=chat`（原 `generate_image` 只返回图片模型），过滤隐藏项、按会员字段标 `premium`，读取目录里的 `context_window`；结果缓存 5 分钟并合并并发请求
+- [x] 会话初始化改用普通 `/session/<id>` HTML 页面，不再依赖固定 `_rsc` build id
+- [x] 429 遵守 `Retry-After`，缺省本地暂停 120 秒并记录冷却，不自动重发；冷却期内请求快速失败
+- [x] `resolveModel()` 始终返回 `contextWindow`：目录没给时用本地预算 131072，修复切换模型 `MODEL_SWITCH_COMPACTION_FAILED`
+- [x] 有账号但上游 401/429 时 `/models/<线路>` 返回 502 真实错误，不再回退 20 个内置模型误导
+- [x] `pnpm build` / `pnpm gates` 通过，stub fetch 冒烟验证目录解析、缓存与 429 冷却

@@ -17,8 +17,21 @@ const PATH_PANEL_SESSION = '/panel/session'
 const PATH_V1_COMPLETION = '/api/v1/chat/completion'
 const PATH_V3_ROOMS = '/api/v3/chat/rooms'
 
-/** Default Tabbit web origin. */
+/** Default Tabbit web origin (China site). */
 export const TABBIT_BASE = 'https://web.tabbit.com'
+/** Tabbit international site origin. */
+export const TABBIT_INTL_BASE = 'https://web.tabbit.ai'
+/** How long a probed model catalog stays fresh. */
+const CATALOG_TTL_MS = 5 * 60 * 1000
+/** Default local pause after a 429 when the upstream gives no Retry-After. */
+export const DEFAULT_RATE_LIMIT_PAUSE_S = 120
+
+/** Cached catalogs, keyed by site + token digest. */
+const catalogCache = new Map<string, { at: number; models: ModelEntry[] }>()
+/** In-flight catalog requests, so concurrent callers share one round trip. */
+const catalogInflight = new Map<string, Promise<ModelEntry[]>>()
+/** Per-account cooldown deadline (epoch ms) set by a 429 response. */
+const rateLimitUntil = new Map<string, number>()
 /** Browser-shaped user agent the upstream expects. */
 export const TABBIT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
@@ -123,17 +136,55 @@ function headersFor(
 
 /**
  * Read the model catalog of one account.
+ *
+ * The chat catalog is `scene=chat` (the old `generate_image` scene only lists
+ * image models). Results are cached for five minutes and concurrent callers
+ * share one upstream request.
  * @param account - the stored account.
  * @param signal - abort signal.
  * @returns the catalog entries.
  */
 export async function listModels(account: TabbitAccount, signal?: AbortSignal): Promise<ModelEntry[]> {
   const base = baseFor(account)
-  const response = await fetch(`${base}${PATH_MODELS}?a=0&scene=generate_image`, {
+  const cacheKey = `${base}|${createHash('sha256').update(account.token ?? '').digest('hex').slice(0, 16)}`
+  const cached = catalogCache.get(cacheKey)
+  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.models.map((m) => ({ ...m }))
+  let pending = catalogInflight.get(cacheKey)
+  if (!pending) {
+    pending = fetchModels(base, account, signal).finally(() => catalogInflight.delete(cacheKey))
+    catalogInflight.set(cacheKey, pending)
+  }
+  const models = await pending
+  catalogCache.set(cacheKey, { at: Date.now(), models })
+  return models.map((m) => ({ ...m }))
+}
+
+/**
+ * Drop every cached catalog and cooldown; used by tests and forced refreshes.
+ */
+export function resetTabbitCaches(): void {
+  catalogCache.clear()
+  catalogInflight.clear()
+  rateLimitUntil.clear()
+}
+
+/**
+ * Fetch the chat model catalog from one site.
+ * @param base - the site origin.
+ * @param account - the stored account.
+ * @param signal - abort signal.
+ * @returns the parsed catalog entries.
+ */
+async function fetchModels(base: string, account: TabbitAccount, signal?: AbortSignal): Promise<ModelEntry[]> {
+  const response = await fetch(`${base}${PATH_MODELS}?a=0&scene=chat`, {
     method: 'GET',
     headers: headersFor(base, account, { Accept: 'application/json' }),
     signal,
   })
+  if (response.status === 429) {
+    const body = await response.text()
+    throw rateLimited(base, account, response.headers.get('Retry-After'), body)
+  }
   if (!response.ok) {
     const text = await response.text()
     throw new UpstreamError(`Tabbit 模型目录返回 ${response.status}：${text.slice(0, 200)}`, {
@@ -145,6 +196,7 @@ export async function listModels(account: TabbitAccount, signal?: AbortSignal): 
   const entries: ModelEntry[] = []
   const seen = new Set<string>()
   for (const item of data?.models ?? []) {
+    if (isHidden(item)) continue
     const displayName = typeof item === 'string'
       ? item
       : readString(item, ['display_name', 'id', 'model', 'name'])
@@ -153,14 +205,139 @@ export async function listModels(account: TabbitAccount, signal?: AbortSignal): 
     if (!id || seen.has(id)) continue
     seen.add(id)
     const known = findModel(TABBIT_FALLBACK_MODELS, id)
-    entries.push({
+    const premium = known?.premium === true || isMemberOnly(item)
+    const entry: ModelEntry = {
       id,
       name: displayName,
-      premium: known?.premium,
+      ...known?.premium === true || premium ? { premium: true } : {},
       supportsImages: known?.supportsImages,
-    })
+    }
+    const contextWindow = readContextWindow(item)
+    if (contextWindow !== undefined) entry.contextWindow = contextWindow
+    const maxTokens = readPositiveInt(item, ['max_output_tokens', 'maxOutputTokens'])
+    if (maxTokens !== undefined) entry.maxTokens = maxTokens
+    entries.push(entry)
   }
   return entries
+}
+
+/**
+ * Whether one catalog item is hidden from the picker.
+ * @param item - one upstream catalog entry.
+ * @returns true when the entry should be skipped.
+ */
+function isHidden(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false
+  const record = item as Record<string, unknown>
+  if (record.hidden === true || record.is_hidden === true || record.isHidden === true) return true
+  if (record.visible === false || record.enabled === false || record.disabled === true) return true
+  const status = record.status
+  if (typeof status === 'string' && /hidden|disabled|offline/i.test(status)) return true
+  return false
+}
+
+/**
+ * Whether one catalog item is reserved for paying members.
+ * @param item - one upstream catalog entry.
+ * @returns true when the entry is a member-only model.
+ */
+function isMemberOnly(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false
+  const record = item as Record<string, unknown>
+  for (const key of ['vip', 'is_vip', 'isVip', 'vip_only', 'vipOnly', 'member_only', 'memberOnly', 'premium', 'is_premium', 'pro']) {
+    if (record[key] === true || record[key] === 1) return true
+  }
+  for (const key of ['pay_type', 'payType', 'tier', 'required_plan']) {
+    if (typeof record[key] === 'string' && /vip|pro|member|premium|plus/i.test(record[key] as string)) return true
+  }
+  return false
+}
+
+/**
+ * Read the context window a catalog item reports, if any.
+ * @param item - one upstream catalog entry.
+ * @returns the token budget.
+ */
+function readContextWindow(item: unknown): number | undefined {
+  return readPositiveInt(item, [
+    'context_window', 'contextWindow', 'max_context', 'max_context_tokens',
+    'max_context_length', 'max_input_tokens', 'context_length',
+  ])
+}
+
+/**
+ * Read the first positive integer among the candidate fields.
+ * @param item - one upstream catalog entry.
+ * @param keys - candidate field names.
+ * @returns the number, when valid.
+ */
+function readPositiveInt(item: unknown, keys: readonly string[]): number | undefined {
+  if (!item || typeof item !== 'object') return undefined
+  const record = item as Record<string, unknown>
+  for (const key of keys) {
+    const value = record[key]
+    const n = typeof value === 'string' ? Number(value) : value
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0) return Math.floor(n)
+  }
+  return undefined
+}
+
+/**
+ * Record a 429 cooldown for one account and build its error.
+ * @param base - the site origin.
+ * @param account - the stored account.
+ * @param header - the Retry-After header value, when present.
+ * @param body - the response text, for the error message.
+ * @returns the error to throw.
+ */
+function rateLimited(base: string, account: TabbitAccount, header: string | null, body: string): UpstreamError {
+  const seconds = retryAfterSeconds(header) ?? DEFAULT_RATE_LIMIT_PAUSE_S
+  const key = `${base}|${createHash('sha256').update(account.token ?? '').digest('hex').slice(0, 16)}`
+  rateLimitUntil.set(key, Date.now() + seconds * 1000)
+  return new UpstreamError(
+    `Tabbit 返回 429（请求过于频繁），已暂停 ${seconds} 秒；请稍后再试。${body ? `上游信息：${body.slice(0, 120)}` : ''}`,
+    { status: 429, code: 'RATE_LIMIT' },
+  )
+}
+
+/**
+ * Parse a Retry-After header (seconds or HTTP date).
+ * @param header - the raw header.
+ * @returns the wait in seconds, when the header is valid.
+ */
+function retryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined
+  const trimmed = header.trim()
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed)
+    return n > 0 ? n : undefined
+  }
+  const at = Date.parse(trimmed)
+  if (!Number.isNaN(at)) {
+    const s = Math.ceil((at - Date.now()) / 1000)
+    return s > 0 ? s : undefined
+  }
+  return undefined
+}
+
+/**
+ * Throw while one account is still in its 429 cooldown.
+ * @param base - the site origin.
+ * @param account - the stored account.
+ */
+function assertNotRateLimited(base: string, account: TabbitAccount): void {
+  const key = `${base}|${createHash('sha256').update(account.token ?? '').digest('hex').slice(0, 16)}`
+  const until = rateLimitUntil.get(key)
+  if (until === undefined) return
+  const left = Math.ceil((until - Date.now()) / 1000)
+  if (left <= 0) {
+    rateLimitUntil.delete(key)
+    return
+  }
+  throw new UpstreamError(
+    `Tabbit 限流冷却中，还需等待约 ${left} 秒（上次 429 后本地暂停，不会自动重发）。`,
+    { status: 429, code: 'RATE_LIMIT' },
+  )
 }
 
 /**
@@ -208,19 +385,21 @@ export async function createRoom(account: TabbitAccount, signal?: AbortSignal): 
   const roomId = data?.chat_session_id
   if (!roomId) throw new UpstreamError('Tabbit 建会话失败：上游未返回 chat_session_id', { code: 'UPSTREAM_ERROR' })
 
-  const routerState = ['', { children: ['newtab', { children: ['__PAGE__', {}, null, null] }, null, null] }, null, null, true]
-  const initResponse = await fetch(`${base}/session/${roomId}?_rsc=kfw4t`, {
+  // Initialize the room by opening the ordinary session page. The RSC
+  // variant with a fixed `_rsc` build id returns 500 once the deployed build
+  // changes (observed on the international site), the HTML page always works.
+  const initResponse = await fetch(`${base}/session/${roomId}`, {
     method: 'GET',
     headers: headersFor(base, account, {
-      rsc: '1',
-      'next-url': '/newtab',
-      'next-router-state-tree': encodeURIComponent(JSON.stringify(routerState)),
-      Accept: '*/*',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       Referer: `${base}/newtab`,
     }),
     signal,
   })
   await initResponse.body?.cancel()
+  if (initResponse.status === 429) {
+    throw rateLimited(base, account, initResponse.headers.get('Retry-After'), '')
+  }
   if (!initResponse.ok) {
     throw new UpstreamError(`Tabbit 会话初始化返回 ${initResponse.status}`, {
       status: initResponse.status,
@@ -282,12 +461,16 @@ export async function* streamChatV1(
       extras: { type: 'tab', url: '' },
     },
   }
+  assertNotRateLimited(base, account)
   const response = await fetch(`${base}${PATH_V1_COMPLETION}`, {
     method: 'POST',
     headers: chatHeaders(base, account, roomId),
     body: JSON.stringify(payload),
     signal,
   })
+  if (response.status === 429) {
+    throw rateLimited(base, account, response.headers.get('Retry-After'), await response.text())
+  }
   if (!response.ok) {
     const text = await response.text()
     throw new UpstreamError(`Tabbit 对话返回 ${response.status}：${text.slice(0, 200)}`, {
@@ -346,7 +529,8 @@ export async function* streamChatV3(
       agent_mode: false,
     },
   }
-  let runResponse = await fetch(`${base}${PATH_V3_ROOMS}/${roomId}/runs`, {
+  assertNotRateLimited(base, account)
+  const runResponse = await fetch(`${base}${PATH_V3_ROOMS}/${roomId}/runs`, {
     method: 'POST',
     headers: headersFor(base, account, {
       'Content-Type': 'application/json',
@@ -357,19 +541,9 @@ export async function* streamChatV3(
     signal,
   })
   if (runResponse.status === 429) {
-    const retryAfter = Math.max(10, Number(runResponse.headers.get('Retry-After') ?? '15') || 15)
-    await runResponse.body?.cancel()
-    await delay(retryAfter * 1000, signal)
-    runResponse = await fetch(`${base}${PATH_V3_ROOMS}/${roomId}/runs`, {
-      method: 'POST',
-      headers: headersFor(base, account, {
-        'Content-Type': 'application/json',
-        'X-Req-Ctx': 'MS42LjIwKDEwMTA2MDIwKQ==',
-        Referer: `${base}/session/${roomId}`,
-      }),
-      body: JSON.stringify(runPayload),
-      signal,
-    })
+    // A 429 is not retried here: honour Retry-After (or the default pause) and
+    // let the caller decide when to try again.
+    throw rateLimited(base, account, runResponse.headers.get('Retry-After'), await runResponse.text())
   }
   if (!runResponse.ok && runResponse.status !== 409) {
     const text = await runResponse.text()
@@ -441,19 +615,4 @@ function escapeHtml(text: string): string {
     '>': `&${'gt'};`,
   }
   return text.replace(/[&<>]/g, (char) => entities[char] ?? char)
-}
-
-/**
- * Wait for a while, honouring an abort signal.
- * @param ms - the delay in milliseconds.
- * @param signal - abort signal.
- */
-async function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timer)
-      resolve()
-    }, { once: true })
-  })
 }

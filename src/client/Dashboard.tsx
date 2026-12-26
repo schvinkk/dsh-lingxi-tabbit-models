@@ -97,14 +97,14 @@ const ACCOUNTS: { id: string; label: string; intro: string; url: string; fields:
   {
     id: 'tabbit',
     label: 'Tabbit 浏览器',
-    intro: '官方站点 https://web.tabbit.com 。点「一键登录」会打开登录窗口；插件会读取 token（JWT）与 next-auth.session-token。',
-    url: 'https://web.tabbit.com/',
+    intro: '官方站点 https://web.tabbit.com （国际站 https://web.tabbit.ai ，一键登录会自动识别并记住站点）。点「一键登录」会打开登录窗口；插件会读取 token（JWT）与 next-auth.session-token。',
+    url: 'https://web.tabbit.com/login',
     fields: [
       { key: 'token', label: 'token', hint: '名为 token 的 Cookie 值（三段 JWT）' },
       { key: 'sessionToken', label: 'next-auth.session-token（可选）', hint: 'NextAuth 会话令牌' },
       { key: 'deviceId', label: 'deviceId（可选）', hint: '留空则由插件派生' },
       { key: 'clientId', label: 'clientId（可选）', hint: '浏览器客户端标识' },
-      { key: 'baseUrl', label: 'baseUrl（可选）', hint: '默认 https://web.tabbit.com' },
+      { key: 'baseUrl', label: 'baseUrl（可选）', hint: '默认 https://web.tabbit.com；国际站请填 https://web.tabbit.ai' },
     ],
   },
 ]

@@ -21,7 +21,7 @@
 import { randomUUID } from 'node:crypto'
 import { AccountStore } from '../accounts.ts'
 import { LINGXI_CN_BASES, LINGXI_GLOBAL_BASES, fetchBalance } from '../upstream/lingxi.ts'
-import { listModels as listTabbitModels } from '../upstream/tabbit.ts'
+import { TABBIT_INTL_BASE, listModels as listTabbitModels } from '../upstream/tabbit.ts'
 import type { LingxiAccount, ProviderRoute, StoredAccount, TabbitAccount } from '../types.ts'
 import {
   closeBrowser,
@@ -104,11 +104,13 @@ export const LOGIN_SPECS: Record<ProviderRoute, LoginSpec> = {
     hint: '点「一键登录」会打开 MuseWork（WPS 灵犀国际版）官方登录页，登录成功后自动接入。',
   },
   tabbit: {
-    url: 'https://web.tabbit.com/',
-    domains: ['tabbit.com'],
+    // The domestic login page redirects to web.tabbit.ai when the request
+    // comes from outside China, so both cookie domains must be accepted.
+    url: 'https://web.tabbit.com/login',
+    domains: ['tabbit.com', 'tabbit.ai'],
     names: ['token', 'next-auth.session-token', 'user_id', 'device_id'],
     required: 'token',
-    hint: '点「一键登录」会打开 Tabbit 官方登录页，登录成功后自动接入。',
+    hint: '点「一键登录」会打开 Tabbit 官方登录页，登录成功后自动接入（国内站与国际站自动识别）。',
   },
 }
 
@@ -181,6 +183,7 @@ export function accountFromCookies(
 ): StoredAccount | undefined {
   const byName = new Map(cookies.map((cookie) => [cookie.name, cookie.value]))
   if (route === 'tabbit') {
+    const tokenCookie = cookies.find((cookie) => cookie.name === 'token')
     const token = byName.get('token')
     if (!token) return undefined
     const account: TabbitAccount = { token }
@@ -188,6 +191,10 @@ export function accountFromCookies(
     if (sessionToken) account.sessionToken = sessionToken
     const deviceId = byName.get('device_id')
     if (deviceId) account.deviceId = deviceId
+    // Cookies captured on the international site belong to web.tabbit.ai.
+    if ((tokenCookie?.domain ?? '').toLowerCase().includes('tabbit.ai')) {
+      account.baseUrl = TABBIT_INTL_BASE
+    }
     return account
   }
   const sid = byName.get('wps_sid')

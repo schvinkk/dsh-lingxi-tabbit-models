@@ -273,8 +273,13 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
         sendJson(res, 404, { error: `unknown route: ${id}` })
         return
       }
-      const models = await listRouteModels(route, store)
-      sendJson(res, 200, { route, models })
+      try {
+        const models = await listRouteModels(route, store)
+        sendJson(res, 200, { route, models })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        sendJson(res, 502, { error: message, route, models: [] })
+      }
     },
   }))
 
@@ -284,7 +289,12 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
     handler: async (_req: IncomingMessage, res: ServerResponse) => {
       const data: { id: string; object: string; owned_by: string }[] = []
       for (const route of PROVIDER_ROUTES) {
-        const models = await listRouteModels(route, store)
+        let models
+        try {
+          models = await listRouteModels(route, store)
+        } catch {
+          continue
+        }
         for (const model of models) {
           data.push({ id: qualifiedModel(route, model.id), object: 'model', owned_by: ROUTE_LABELS[route] })
         }
@@ -457,7 +467,7 @@ const ROUTES = [
   { id: 'lingxi-global', label: 'MuseWork（WPS 灵犀国际版）', fields: ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl'],
     hint: 'MuseWork（museai.im）登录后的 wps_sid；baseUrl 默认 https://lingxi.wps.cn。' },
   { id: 'tabbit', label: 'Tabbit 浏览器', fields: ['token', 'sessionToken', 'deviceId', 'clientId', 'baseUrl'],
-    hint: 'token：web.tabbit.com 的 token Cookie（JWT）；sessionToken：next-auth.session-token。' },
+    hint: 'token：web.tabbit.com（国际站 web.tabbit.ai）的 token Cookie（JWT）；sessionToken：next-auth.session-token。' },
 ];
 const root = document.getElementById('root');
 function el(tag, attrs, children) {
