@@ -53,6 +53,58 @@ interface LoginSession {
   url: string
 }
 
+/** One reward task of one route. */
+interface CheckInTask {
+  /** The upstream task key. */
+  key: string
+  /** The upstream title of the task. */
+  title: string
+  /** Whether the task can be claimed right now. */
+  claimable: boolean
+  /** Whether the task is already done. */
+  claimed: boolean
+  /** The reward of the task. */
+  reward?: number
+}
+
+/** The reward state of one route. */
+interface CheckInState {
+  /** The route this state belongs to. */
+  route: string
+  /** Whether the route has a credit surface at all. */
+  supported: boolean
+  /** The Chinese status line. */
+  message: string
+  /** The remaining balance. */
+  balance?: number
+  /** The unit of the balance. */
+  unit?: string
+  /** The tasks the upstream offers. */
+  tasks: CheckInTask[]
+}
+
+/** One step of a self-test report. */
+interface SelfTestStep {
+  /** The Chinese name of the step. */
+  name: string
+  /** Whether the step passed. */
+  ok: boolean
+  /** The Chinese result line. */
+  detail: string
+  /** How long the step took. */
+  ms: number
+}
+
+/** The self-test report of one route. */
+interface SelfTestReport {
+  /** The route the report belongs to. */
+  route: string
+  /** Whether every step passed. */
+  ok: boolean
+  /** The steps of the report. */
+  steps: SelfTestStep[]
+}
+
 /** The static login description of one route. */
 interface LoginInfo {
   /** The provider route. */
@@ -134,6 +186,8 @@ export function Dashboard(): JSX.Element {
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [logins, setLogins] = useState<Record<string, LoginSession>>({})
   const [loginInfo, setLoginInfo] = useState<Record<string, LoginInfo>>({})
+  const [checkins, setCheckins] = useState<Record<string, CheckInState>>({})
+  const [reports, setReports] = useState<Record<string, SelfTestReport>>({})
   const loginsRef = useRef<Record<string, LoginSession>>({})
 
   useEffect(() => {
@@ -240,6 +294,57 @@ export function Dashboard(): JSX.Element {
       setModels((state) => ({ ...state, [id]: data.models ?? [] }))
     } catch (error) {
       setMessage((state) => ({ ...state, [id]: `读取模型失败：${(error as Error).message}` }))
+    } finally {
+      setBusy((state) => ({ ...state, [id]: false }))
+    }
+  }
+
+  /**
+   * Read the reward state of one route.
+   * @param id - the account id.
+   */
+  const loadCheckIn = async (id: string): Promise<void> => {
+    setBusy((state) => ({ ...state, [id]: true }))
+    try {
+      const data = await callApi(`/checkin?route=${id}`)
+      setCheckins((state) => ({ ...state, [id]: data as CheckInState }))
+    } catch (error) {
+      setMessage((state) => ({ ...state, [id]: `读取签到状态失败：${(error as Error).message}` }))
+    } finally {
+      setBusy((state) => ({ ...state, [id]: false }))
+    }
+  }
+
+  /**
+   * Claim the daily reward of one route.
+   * @param id - the account id.
+   */
+  const claimCheckIn = async (id: string): Promise<void> => {
+    setBusy((state) => ({ ...state, [id]: true }))
+    try {
+      const data = await callApi(`/checkin?route=${id}`, { method: 'POST' })
+      setCheckins((state) => ({ ...state, [id]: data.state as CheckInState }))
+      setMessage((state) => ({ ...state, [id]: data.message ?? '' }))
+    } catch (error) {
+      setMessage((state) => ({ ...state, [id]: `签到失败：${(error as Error).message}` }))
+    } finally {
+      setBusy((state) => ({ ...state, [id]: false }))
+    }
+  }
+
+  /**
+   * Run the self test of one route.
+   * @param id - the account id.
+   */
+  const runTest = async (id: string): Promise<void> => {
+    setBusy((state) => ({ ...state, [id]: true }))
+    setMessage((state) => ({ ...state, [id]: '正在自测，会真实调用上游，请稍候…' }))
+    try {
+      const data = await callApi(`/selftest?route=${id}`)
+      setReports((state) => ({ ...state, [id]: data as SelfTestReport }))
+      setMessage((state) => ({ ...state, [id]: data.ok ? '自测全部通过' : '自测有失败项，见下方结果' }))
+    } catch (error) {
+      setMessage((state) => ({ ...state, [id]: `自测失败：${(error as Error).message}` }))
     } finally {
       setBusy((state) => ({ ...state, [id]: false }))
     }
@@ -418,6 +523,39 @@ export function Dashboard(): JSX.Element {
               <button style={buttonStyle} disabled={busy[account.id]} onClick={() => void save(account.id)}>保存凭据</button>
               <button style={buttonStyle} disabled={busy[account.id]} onClick={() => void remove(account.id)}>删除凭据</button>
               <button style={buttonStyle} disabled={busy[account.id]} onClick={() => void loadModels(account.id)}>刷新模型</button>
+            </div>
+            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px dashed rgba(128,128,128,.3)' }}>
+              <button style={buttonStyle} disabled={busy[account.id]} onClick={() => void loadCheckIn(account.id)}>查签到</button>
+              <button style={buttonStyle} disabled={busy[account.id]} onClick={() => void claimCheckIn(account.id)}>立即签到</button>
+              <button style={{ ...buttonStyle, background: 'rgba(64,132,255,.18)', borderColor: 'rgba(64,132,255,.55)' }} disabled={busy[account.id]} onClick={() => void runTest(account.id)}>
+                一键自测
+              </button>
+              {checkins[account.id] ? (
+                <p style={{ margin: '10px 0 0', fontSize: '12px', opacity: 0.85 }}>
+                  {checkins[account.id].message}
+                  {checkins[account.id].balance === undefined ? '' : `，余额 ${checkins[account.id].balance} ${checkins[account.id].unit ?? ''}`}
+                </p>
+              ) : null}
+              {checkins[account.id] && checkins[account.id].tasks.length > 0 ? (
+                <ul style={{ margin: '6px 0 0', paddingLeft: '18px', fontSize: '12px', opacity: 0.8 }}>
+                  {checkins[account.id].tasks.map((task) => (
+                    <li key={task.key}>
+                      {task.title}
+                      {task.reward === undefined ? '' : ` · ${task.reward}`}
+                      {task.claimed ? ' · 已领取' : task.claimable ? ' · 可领取' : ''}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {reports[account.id] ? (
+                <div style={{ marginTop: '8px', fontSize: '12px' }}>
+                  {reports[account.id].steps.map((step) => (
+                    <p key={step.name} style={{ margin: '2px 0', color: step.ok ? 'inherit' : '#d9534f' }}>
+                      {step.ok ? '✓' : '✗'} {step.name}：{step.detail}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
             </div>
             {message[account.id] ? <p style={{ margin: '10px 0 0', fontSize: '12px', opacity: 0.8 }}>{message[account.id]}</p> : null}
             {loaded.length > 0 ? (

@@ -6,6 +6,8 @@ import { AccountStore } from './accounts.ts'
 import { ROUTE_LABELS, createAdapter, listRouteModels } from './adapter.ts'
 import { UpstreamError } from './errors.ts'
 import { LOGIN_SPECS, LoginManager } from './login/session.ts'
+import { claimCheckIn, readCheckInState } from './checkin.ts'
+import { runSelfTest } from './selftest.ts'
 import { PROVIDER_ROUTES, type ProviderRoute } from './types.ts'
 import { PLUGIN_VERSION } from './attribution.ts'
 
@@ -408,6 +410,56 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
         res.write(`data: ${JSON.stringify({ error: { message: String(error), type: 'upstream_error' } })}\n\n`)
         res.write('data: [DONE]\n\n')
         res.end()
+      }
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: `${API_BASE}/checkin`,
+    handler: async (req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const route = asRoute(url.searchParams.get('route') ?? '')
+      if (!route) {
+        sendJson(res, 400, { error: 'route is required' })
+        return
+      }
+      const account = await store.read(route)
+      if (!account) {
+        sendJson(res, 400, { error: '该路由尚未配置账号' })
+        return
+      }
+      try {
+        if (req.method === 'POST') {
+          const result = await claimCheckIn(route, account)
+          sendJson(res, 200, result)
+          return
+        }
+        const state = await readCheckInState(route, account)
+        sendJson(res, 200, state)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        sendJson(res, 502, { error: message })
+      }
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
+    path: `${API_BASE}/selftest`,
+    handler: async (req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const route = asRoute(url.searchParams.get('route') ?? '')
+      if (!route) {
+        sendJson(res, 400, { error: 'route is required' })
+        return
+      }
+      try {
+        const report = await runSelfTest(route, store)
+        sendJson(res, 200, report)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        sendJson(res, 502, { error: message })
       }
     },
   }))
