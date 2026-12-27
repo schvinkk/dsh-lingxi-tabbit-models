@@ -240,7 +240,7 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
       const body = await readJsonBody(req)
       const existing = (await store.read(route)) as Record<string, unknown> | undefined
       const merged: Record<string, unknown> = { ...(existing ?? {}) }
-      for (const key of ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl', 'token', 'sessionToken', 'clientId', 'userId']) {
+      for (const key of ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl', 'accessToken', 'token', 'sessionToken', 'clientId', 'userId']) {
         const value = readString(body, key)
         if (value !== undefined) merged[key] = value
       }
@@ -464,8 +464,8 @@ const BASE = ${JSON.stringify(API_BASE)};
 const ROUTES = [
   { id: 'lingxi-cn', label: 'WPS 灵犀（国内版）', fields: ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl'],
     hint: 'wps_sid：浏览器登录 lingxi.kdocs.cn 后，Cookie 中 wps_sid 的值；cookie：整条 Cookie 字符串（可选）。' },
-  { id: 'lingxi-global', label: 'MuseWork（WPS 灵犀国际版）', fields: ['sid', 'cookie', 'uid', 'deviceId', 'baseUrl'],
-    hint: 'MuseWork（museai.im）登录后的 wps_sid；baseUrl 默认 https://lingxi.wps.cn。' },
+  { id: 'lingxi-global', label: 'MuseWork（WPS 灵犀国际版）', fields: ['accessToken', 'uid', 'baseUrl'],
+    hint: 'MuseWork（museai.im）登录后的 access_token（浏览器 localStorage 的 musa_auth 里的 access_token）；baseUrl 默认 https://museai.im。' },
   { id: 'tabbit', label: 'Tabbit 浏览器', fields: ['token', 'sessionToken', 'deviceId', 'clientId', 'baseUrl'],
     hint: 'token：web.tabbit.com（国际站 web.tabbit.ai）的 token Cookie（JWT）；sessionToken：next-auth.session-token。' },
 ];

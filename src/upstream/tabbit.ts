@@ -8,7 +8,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { attribution } from '../attribution.ts'
 import { UpstreamError, classifyStatus } from '../errors.ts'
-import { TABBIT_FALLBACK_MODELS, findModel, tabbitModelId } from '../models.ts'
+import { TABBIT_FALLBACK_MODELS, findModel } from '../models.ts'
 import { readSse } from '../sse.ts'
 import type { ModelEntry, TabbitAccount } from '../types.ts'
 
@@ -176,7 +176,7 @@ export function resetTabbitCaches(): void {
  * @returns the parsed catalog entries.
  */
 async function fetchModels(base: string, account: TabbitAccount, signal?: AbortSignal): Promise<ModelEntry[]> {
-  const response = await fetch(`${base}${PATH_MODELS}?a=0&scene=chat`, {
+  const response = await fetch(`${base}${PATH_MODELS}?a=0`, {
     method: 'GET',
     headers: headersFor(base, account, { Accept: 'application/json' }),
     signal,
@@ -201,7 +201,10 @@ async function fetchModels(base: string, account: TabbitAccount, signal?: AbortS
       ? item
       : readString(item, ['display_name', 'id', 'model', 'name'])
     if (!displayName) continue
-    const id = tabbitModelId(displayName)
+    // The upstream catalog speaks display names, and `selected_model`
+    // only accepts a display name: passing a slug is rejected and the
+    // upstream silently switches to another model.
+    const id = displayName
     if (!id || seen.has(id)) continue
     seen.add(id)
     const known = findModel(TABBIT_FALLBACK_MODELS, id)
@@ -210,8 +213,12 @@ async function fetchModels(base: string, account: TabbitAccount, signal?: AbortS
       id,
       name: displayName,
       ...known?.premium === true || premium ? { premium: true } : {},
-      supportsImages: known?.supportsImages,
+      supportsImages: known?.supportsImages ?? readSupportsImages(item),
     }
+    const levels = readThinkingLevels(item)
+    if (levels.length > 0) entry.thinkingLevels = levels
+    const defaultLevel = readDefaultThinkingLevel(item)
+    if (defaultLevel) entry.defaultThinkingLevel = defaultLevel
     const contextWindow = readContextWindow(item)
     if (contextWindow !== undefined) entry.contextWindow = contextWindow
     const maxTokens = readPositiveInt(item, ['max_output_tokens', 'maxOutputTokens'])
@@ -219,6 +226,58 @@ async function fetchModels(base: string, account: TabbitAccount, signal?: AbortS
     entries.push(entry)
   }
   return entries
+}
+
+/**
+ * Read the selectable reasoning levels of one catalog item.
+ *
+ * The upstream reports the levels under `thinking.levels[].key` and the
+ * default under `thinking.default_level`.
+ * @param item - one upstream catalog entry.
+ * @returns the level ids, least to greatest.
+ */
+function readThinkingLevels(item: unknown): string[] {
+  if (!item || typeof item !== 'object') return []
+  const record = item as Record<string, unknown>
+  const thinking = record.thinking
+  if (!thinking || typeof thinking !== 'object') return []
+  const levels = (thinking as Record<string, unknown>).levels
+  if (!Array.isArray(levels)) return []
+  const out: string[] = []
+  for (const level of levels) {
+    if (!level || typeof level !== 'object') continue
+    const key = (level as Record<string, unknown>).key
+    if (typeof key === 'string' && key.length > 0) out.push(key)
+  }
+  return out
+}
+
+/**
+ * Read the default reasoning level of one catalog item.
+ * @param item - one upstream catalog entry.
+ * @returns the default level id, when the upstream reports one.
+ */
+function readDefaultThinkingLevel(item: unknown): string | undefined {
+  if (!item || typeof item !== 'object') return undefined
+  const record = item as Record<string, unknown>
+  const thinking = record.thinking
+  if (!thinking || typeof thinking !== 'object') return undefined
+  const level = (thinking as Record<string, unknown>).default_level
+  return typeof level === 'string' && level.length > 0 ? level : undefined
+}
+
+/**
+ * Read whether one catalog item accepts image input.
+ * @param item - one upstream catalog entry.
+ * @returns whether the model accepts images.
+ */
+function readSupportsImages(item: unknown): boolean | undefined {
+  if (!item || typeof item !== 'object') return undefined
+  const record = item as Record<string, unknown>
+  for (const key of ['supports_images', 'support_multimodal', 'supportsImages']) {
+    if (record[key] === true) return true
+  }
+  return undefined
 }
 
 /**
@@ -441,16 +500,23 @@ function chatHeaders(base: string, account: TabbitAccount, roomId: string): Reco
  * @yields the upstream events of this turn.
  */
 export async function* streamChatV1(
-  options: { account: TabbitAccount; roomId: string; prompt: string; model: string },
+  options: {
+    account: TabbitAccount
+    roomId: string
+    prompt: string
+    model: string
+    reasoningEffort?: string
+  },
   signal?: AbortSignal,
 ): AsyncGenerator<TabbitEvent> {
-  const { account, roomId, prompt, model } = options
+  const { account, roomId, prompt, model, reasoningEffort } = options
   const base = baseFor(account)
   const payload = {
     chat_session_id: roomId,
     message_id: null,
     content: prompt,
     selected_model: model,
+    ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
     parallel_group_id: null,
     task_name: 'chat',
     agent_mode: false,
@@ -491,6 +557,12 @@ export async function* streamChatV1(
       const reasoning = typeof data.reasoning_content === 'string' ? data.reasoning_content : ''
       if (reasoning) yield { type: 'reasoning', text: reasoning }
       if (content) yield { type: 'text', text: content }
+    } else if (frame.event === 'thinking') {
+      // The v1 transport reports the reasoning of the model in its own event.
+      const reasoning = typeof data.reasoning_content === 'string'
+        ? data.reasoning_content
+        : typeof data.content === 'string' ? data.content : ''
+      if (reasoning) yield { type: 'reasoning', text: reasoning }
     } else if (frame.event === 'message_finish' || frame.event === 'finish') {
       yield { type: 'finish', reason: 'stop' }
     } else if (frame.event === 'error') {
@@ -508,10 +580,16 @@ export async function* streamChatV1(
  * @yields the upstream events of this turn.
  */
 export async function* streamChatV3(
-  options: { account: TabbitAccount; roomId: string; prompt: string; model: string },
+  options: {
+    account: TabbitAccount
+    roomId: string
+    prompt: string
+    model: string
+    reasoningEffort?: string
+  },
   signal?: AbortSignal,
 ): AsyncGenerator<TabbitEvent> {
-  const { account, roomId, prompt, model } = options
+  const { account, roomId, prompt, model, reasoningEffort } = options
   const base = baseFor(account)
   const clientRunId = `tab_${randomUUID()}`
   const runPayload = {
@@ -522,6 +600,7 @@ export async function* streamChatV3(
       content: prompt,
       parent_message_id: null,
       selected_model: model,
+      ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
       references: [],
       metadatas: { html_content: `<p>${escapeHtml(prompt)}</p>` },
       page_info_list: [],

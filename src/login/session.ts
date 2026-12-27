@@ -30,6 +30,7 @@ import {
   launchBrowser,
   profileDirFor,
   readCookies,
+  readLocalStorage,
   waitForDevTools,
   type CapturedCookie,
   type LaunchedBrowser,
@@ -98,9 +99,9 @@ export const LOGIN_SPECS: Record<ProviderRoute, LoginSpec> = {
   },
   'lingxi-global': {
     url: 'https://museai.im/en-US/login',
-    domains: ['museai.im', 'wps.cn', 'wps.com', 'kdocs.cn'],
-    names: ['wps_sid', 'wpsua', 'csrf', 'uid'],
-    required: 'wps_sid',
+    domains: ['museai.im'],
+    names: ['musa_auth', 'musa_uid'],
+    required: 'musa_auth',
     hint: '点「一键登录」会打开 MuseWork（WPS 灵犀国际版）官方登录页，登录成功后自动接入。',
   },
   tabbit: {
@@ -197,6 +198,25 @@ export function accountFromCookies(
     }
     return account
   }
+  if (route === 'lingxi-global') {
+    // The international build authenticates with a Bearer token kept in the
+    // `musa_auth` localStorage entry, not with wps_sid.
+    const raw = byName.get('musa_auth')
+    if (!raw) return undefined
+    let token = raw
+    try {
+      const parsed = JSON.parse(raw) as { access_token?: string }
+      if (typeof parsed.access_token === 'string' && parsed.access_token.length > 0) {
+        token = parsed.access_token
+      }
+    } catch {
+      // A raw token is accepted too.
+    }
+    const uid = byName.get('musa_uid')
+    const account: LingxiAccount = { sid: token, cookie: '', accessToken: token, baseUrl: 'https://museai.im' }
+    account.uid = uid && uid.length > 0 ? uid : `musa-${token.slice(-8)}`
+    return account
+  }
   const sid = byName.get('wps_sid')
   if (!sid) return undefined
   const header = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
@@ -219,7 +239,7 @@ export async function verifyAccount(route: ProviderRoute, account: StoredAccount
       return Array.isArray(models)
     }
     const bases = route === 'lingxi-global' ? LINGXI_GLOBAL_BASES : LINGXI_CN_BASES
-    const balance = await fetchBalance(account as LingxiAccount, bases)
+    const balance = await fetchBalance(account as LingxiAccount, bases, route === 'lingxi-global')
     return balance !== undefined
   } catch {
     return false
@@ -431,9 +451,10 @@ export class LoginManager {
       const round = await tabbitRoundTrip(cli, session.task, {
         requestId: `${session.id}-reuse`,
         domains: spec.domains,
+        storageKeys: session.route === 'lingxi-global' ? ['musa_auth', 'musa_uid'] : [],
         timeoutMs: 45_000,
       })
-      cookies = pickCookies(round.cookies, spec)
+      cookies = this.#capturedFromRound(session.route, round, spec)
     } catch {
       await finishTabbitTask(cli, session.task)
       session.tabbit = undefined
@@ -453,6 +474,7 @@ export class LoginManager {
         requestId: `${session.id}-open`,
         url: session.url,
         domains: spec.domains,
+        storageKeys: session.route === 'lingxi-global' ? ['musa_auth', 'musa_uid'] : [],
         timeoutMs: 60_000,
       })
     } catch {
@@ -469,6 +491,49 @@ export class LoginManager {
     await finishTabbitTask(cli, session.task)
     session.tabbit = undefined
     return false
+  }
+
+  /**
+   * Build the captured entries of one round trip.
+   *
+   * The international build keeps its session in localStorage, so its round
+   * trips report storage entries instead of usable cookies.
+   * @param route - the provider route.
+   * @param round - the round trip outcome.
+   * @param spec - the login description of the route.
+   * @returns the captured entries.
+   */
+  #capturedFromRound(
+    route: ProviderRoute,
+    round: { cookies: CapturedCookie[]; storage?: Record<string, string> },
+    spec: LoginSpec,
+  ): CapturedCookie[] {
+    if (route !== 'lingxi-global') return pickCookies(round.cookies, spec)
+    const out: CapturedCookie[] = []
+    for (const [name, value] of Object.entries(round.storage ?? {})) {
+      if (typeof value === 'string' && value.length > 0) {
+        out.push({ name, value, domain: '.museai.im' })
+      }
+    }
+    return out
+  }
+
+  /**
+   * Read the international MuseWork login state.
+   *
+   * The international build keeps its session in the `musa_auth`
+   * localStorage entry instead of a cookie, so the cookie jar of the login
+   * window carries nothing usable.
+   * @param port - the DevTools port.
+   * @returns the captured entries.
+   */
+  async #readGlobalState(port: number): Promise<CapturedCookie[]> {
+    const out: CapturedCookie[] = []
+    const auth = await readLocalStorage(port, ['museai.im'], 'musa_auth')
+    if (auth) out.push({ name: 'musa_auth', value: auth, domain: '.museai.im' })
+    const uid = await readLocalStorage(port, ['museai.im'], 'musa_uid')
+    if (uid) out.push({ name: 'musa_uid', value: uid, domain: '.museai.im' })
+    return out
   }
 
   /**
@@ -492,9 +557,10 @@ export class LoginManager {
         const round = await tabbitRoundTrip(cli, session.task, {
           requestId: `${session.id}-poll-${Date.now()}`,
           domains: spec.domains,
+          storageKeys: session.route === 'lingxi-global' ? ['musa_auth', 'musa_uid'] : [],
           timeoutMs: 45_000,
         })
-        const cookies = pickCookies(round.cookies, spec)
+        const cookies = this.#capturedFromRound(session.route, round, spec)
         if (!cookies.some((cookie) => cookie.name === spec.required)) {
           session.state = 'need_login'
           session.misses = 0
@@ -565,7 +631,9 @@ export class LoginManager {
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
       if (session.canceled) return
       try {
-        const cookies = pickCookies(await readCookies(browser.port, spec.domains), spec)
+        const cookies = session.route === 'lingxi-global'
+          ? await this.#readGlobalState(browser.port)
+          : pickCookies(await readCookies(browser.port, spec.domains), spec)
         const required = cookies.find((cookie) => cookie.name === spec.required)
         if (!required) {
           session.state = 'need_login'

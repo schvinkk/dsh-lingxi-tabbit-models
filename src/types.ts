@@ -14,6 +14,8 @@ export interface LingxiAccount {
   cookie?: string
   /** WPS user id, when the user also copied it. */
   uid?: string
+  /** Bearer token of the international MuseWork build (localStorage `musa_auth`). */
+  accessToken?: string
   /** Stable device fingerprint bound to this account. */
   deviceId?: string
   /** Override the upstream base URL (overseas builds may serve another host). */
@@ -53,6 +55,10 @@ export interface ModelEntry {
   supportsImages?: boolean
   /** Whether the model needs the Tabbit v3 (PRO) transport. */
   premium?: boolean
+  /** Selectable reasoning-effort level ids the upstream offers, least to greatest. */
+  thinkingLevels?: readonly string[]
+  /** The upstream's default reasoning-effort level for this model. */
+  defaultThinkingLevel?: string
 }
 
 /** Dashboard-facing account state. */

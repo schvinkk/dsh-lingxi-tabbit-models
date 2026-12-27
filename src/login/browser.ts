@@ -278,7 +278,12 @@ export async function waitForDevTools(port: number, timeoutMs: number): Promise<
  * @param timeoutMs - how long to wait for the answer.
  * @returns the command result payload.
  */
-async function cdpCommand(wsUrl: string, method: string, timeoutMs = 10000): Promise<Record<string, unknown>> {
+async function cdpCommand(
+  wsUrl: string,
+  method: string,
+  timeoutMs = 10000,
+  params?: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
   const socket = new WebSocket(wsUrl)
   try {
     await new Promise<void>((resolve, reject) => {
@@ -307,7 +312,7 @@ async function cdpCommand(wsUrl: string, method: string, timeoutMs = 10000): Pro
         if (frame.error) reject(new Error(frame.error.message ?? 'CDP 调用失败'))
         else resolve(frame.result ?? {})
       })
-      socket.send(JSON.stringify({ id: 1, method }))
+      socket.send(JSON.stringify({ id: 1, method, ...params === undefined ? {} : { params } }))
     })
   } finally {
     try {
@@ -352,4 +357,43 @@ export async function readCookies(port: number, urlHints: readonly string[]): Pr
   const cookies = result.cookies
   if (!Array.isArray(cookies)) throw new Error('读取 Cookie 失败')
   return cookies as CapturedCookie[]
+}
+
+/**
+ * Read one localStorage key of the login page.
+ *
+ * The international MuseWork build keeps its session in the `musa_auth`
+ * localStorage entry instead of a cookie, so the cookie jar alone cannot
+ * authorise the account.
+ * @param port - the DevTools port.
+ * @param urlHints - fragments that identify the login page.
+ * @param key - the localStorage key to read.
+ * @returns the raw value, when the page exposes one.
+ */
+export async function readLocalStorage(
+  port: number,
+  urlHints: readonly string[],
+  key: string,
+): Promise<string | undefined> {
+  let targets: CdpTarget[] = []
+  try {
+    targets = await listTargets(port)
+  } catch {
+    return undefined
+  }
+  const page = targets.find((target) => target.type === 'page' && target.webSocketDebuggerUrl)
+  const candidates = page ? [page] : targets.filter((target) => target.webSocketDebuggerUrl)
+  for (const target of candidates) {
+    try {
+      const result = await cdpCommand(target.webSocketDebuggerUrl as string, 'Runtime.evaluate', 10000, {
+        expression: 'localStorage.getItem(' + JSON.stringify(key) + ')',
+        returnByValue: true,
+      })
+      const value = (result as { result?: { value?: unknown } }).result?.value
+      if (typeof value === 'string' && value.length > 0) return value
+    } catch {
+      // Try the next target.
+    }
+  }
+  return undefined
 }

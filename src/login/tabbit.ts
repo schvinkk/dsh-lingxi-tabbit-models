@@ -57,8 +57,16 @@ export function findTabbitCli(): TabbitCli | undefined {
       for (const entry of readdirSync(instancesDir)) {
         const record = readJsonFile(join(instancesDir, entry))
         const cliPath = record?.cliPath
+        // The registry keeps the path of the client of the release that wrote
+        // it; a later browser upgrade moves the client to a new version
+        // folder, so a stale path is skipped instead of used.
         if (typeof cliPath === 'string' && cliPath) candidates.push(cliPath)
       }
+      // The launcher of the current release also records the client path it
+      // hands out; it is refreshed whenever the browser starts.
+      const launcherTarget = readJsonFile(join(localAppData, 'Tabbit', 'LocalAgent', 'bin', 'launcher-target.json'))
+      const targetPath = launcherTarget?.cliPath
+      if (typeof targetPath === 'string' && targetPath) candidates.push(targetPath)
     } catch {
       // No instance registry; the well known path is still tried.
     }
@@ -69,12 +77,44 @@ export function findTabbitCli(): TabbitCli | undefined {
   )
   for (const candidate of candidates) {
     try {
-      if (existsSync(candidate)) return { path: candidate, source: candidate }
+      if (!existsSync(candidate)) continue
+      // A client of an older release cannot talk to the running browser.
+      if (!cliMatchesBrowser(candidate)) continue
+      return { path: candidate, source: candidate }
     } catch {
       // Keep looking.
     }
   }
   return undefined
+}
+
+/**
+ * Check whether one client executable belongs to the running browser.
+ *
+ * The client of an older release answers that the browser components are
+ * unavailable, so a client whose release folder differs from the installed
+ * browser is skipped.
+ * @param cliPath - the client executable.
+ * @returns whether the client looks usable.
+ */
+function cliMatchesBrowser(cliPath: string): boolean {
+  const match = /[\\/](?:Tabbit ?Browser|Application)[\\/](\d+\.\d+\.\d+\.\d+)/i.exec(cliPath)
+  if (!match) return true
+  const release = match[1]
+  const appDirs = [
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Tabbit Browser', 'Application') : '',
+    'D:\\Tabbit Browser\\Application',
+  ]
+  for (const dir of appDirs) {
+    if (!dir) continue
+    try {
+      if (!existsSync(dir)) continue
+      if (readdirSync(dir).some((entry) => entry === release)) return true
+    } catch {
+      // Keep looking.
+    }
+  }
+  return false
 }
 
 /**
@@ -144,6 +184,8 @@ export interface TabbitRoundTrip {
   opened: boolean
   /** The cookies of the browser context. */
   cookies: CapturedCookie[]
+  /** The localStorage entries of the login page. */
+  storage?: Record<string, string>
   /** The page URL, when the task reports one. */
   url?: string
   /** An error message, when the round trip failed. */
@@ -156,6 +198,8 @@ export interface TabbitRoundTripOptions {
   url?: string
   /** Only cookies of these domain fragments are returned. */
   domains?: readonly string[]
+  /** localStorage keys read from the login page. */
+  storageKeys?: readonly string[]
   /** An idempotency token for the call. */
   requestId: string
   /** How long the browser call may run. */
@@ -210,6 +254,17 @@ try {
   const pages = await context.pages()
   const targetPage = pages.find((item) => host && (item.url() || '').includes(host))
   currentUrl = targetPage ? targetPage.url() : ''
+  const storage = {}
+  if (targetPage) {
+    for (const key of ${JSON.stringify(options.storageKeys ?? [])}) {
+      try {
+        const value = await targetPage.evaluate((name) => localStorage.getItem(name), key)
+        if (typeof value === 'string' && value.length > 0) storage[key] = value
+      } catch (error) {
+        state.error = String(error && error.message ? error.message : error)
+      }
+    }
+  }
 } catch (error) {
   state.error = String(error && error.message ? error.message : error)
 }
@@ -239,6 +294,7 @@ return {
   return {
     opened: Boolean(value.opened),
     cookies: Array.isArray(value.cookies) ? (value.cookies as CapturedCookie[]) : [],
+    storage: (value.storage ?? {}) as Record<string, string>,
     url: typeof value.url === 'string' ? value.url : undefined,
     error: typeof value.error === 'string' ? value.error : undefined,
   }

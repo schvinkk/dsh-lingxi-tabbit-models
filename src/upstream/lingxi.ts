@@ -12,11 +12,36 @@ import { UpstreamError, classifyStatus } from '../errors.ts'
 import { readSse } from '../sse.ts'
 import type { LingxiAccount, ModelEntry } from '../types.ts'
 
-const LX_SESSIONS = '/api/aioffice/v1/cowork/sessions'
-const LX_RUNS = '/api/public/v1/credits/runs'
-const LX_CHAT = '/api/public/v1/agent-runtime/chat/completions'
-const LX_PLANS = '/api/aioffice/v1/sessions/plans'
-const LX_BALANCE = '/api/public/v1/credits/balance'
+/** Domestic (lingxi.kdocs.cn / lingxi.wps.cn) endpoint paths. */
+const LX_CN = {
+  sessions: '/api/aioffice/v1/cowork/sessions',
+  runs: '/api/public/v1/credits/runs',
+  chat: '/api/public/v1/agent-runtime/chat/completions',
+  plans: '/api/aioffice/v1/sessions/plans',
+  balance: '/api/public/v1/credits/balance',
+} as const
+
+/**
+ * International (museai.im) endpoint paths — a separate `/api/v1` REST surface
+ * that does NOT use the domestic aioffice/public-v1 paths.
+ */
+const LX_GLOBAL = {
+  sessions: '/api/v1/sessions',
+  chat: '/api/v1/chat/completions',
+  plans: '/api/v1/sessions/models',
+  balance: '/api/v1/credits/balance',
+  agents: '/api/v1/agents',
+} as const
+
+/** Pick the path set for a build. */
+function pathsFor(global: boolean): typeof LX_CN {
+  return global ? LX_GLOBAL : LX_CN
+}
+
+/** True when a base URL points at the international MuseWork host. */
+function isGlobalBase(base: string): boolean {
+  return /^https?:\/\/[^/]*museai\.im(?:\/|$)/i.test(base)
+}
 
 /** Desktop client version the upstream expects. */
 export const LINGXI_APP_VERSION = '1.3.36'
@@ -34,7 +59,7 @@ export const LINGXI_USER_AGENT =
 /** Default bases of the domestic build. */
 export const LINGXI_CN_BASES: readonly string[] = ['https://lingxi.kdocs.cn', 'https://lingxi.wps.cn']
 /** Default bases of the overseas build; an account may point at another host. */
-export const LINGXI_GLOBAL_BASES: readonly string[] = ['https://lingxi.wps.cn', 'https://lingxi.kdocs.cn']
+export const LINGXI_GLOBAL_BASES: readonly string[] = ['https://museai.im']
 
 /** One message sent to the upstream chat endpoint. */
 export interface LingxiMessage {
@@ -85,6 +110,8 @@ export function basesFor(account: LingxiAccount, defaults: readonly string[]): s
  */
 export function cookieFor(account: LingxiAccount): string {
   const raw = (account.cookie ?? '').trim()
+  // The international build authenticates with a Bearer token, not wps_sid.
+  if (isGlobalBase(account.baseUrl ?? '')) return raw
   const parts: string[] = []
   if (raw) parts.push(raw.includes('wps_sid=') ? raw : `wps_sid=${account.sid}; ${raw}`)
   else parts.push(`wps_sid=${account.sid}`)
@@ -109,8 +136,11 @@ function headersFor(
   extra: Record<string, string> = {},
   accept = 'application/json',
 ): Record<string, string> {
+  const global = isGlobalBase(base)
+  const bearer = account.accessToken?.trim()
   return {
     'Cookie': cookieFor(account),
+    ...global && bearer ? { 'Authorization': `Bearer ${bearer}` } : {},
     'Content-Type': 'application/json',
     'Accept': accept,
     'X-Client-Type': LINGXI_CLIENT_TYPE,
@@ -207,11 +237,12 @@ export async function resolveBase(
   account: LingxiAccount,
   bases: readonly string[],
   signal?: AbortSignal,
+  global = false,
 ): Promise<string> {
   let lastError: unknown
   for (const base of bases) {
     try {
-      const response = await fetch(`${base}${LX_PLANS}`, {
+      const response = await fetch(`${base}${pathsFor(global).plans}`, {
         method: 'GET',
         headers: headersFor(base, account),
         signal,
@@ -228,6 +259,42 @@ export async function resolveBase(
   })
 }
 
+/** One agent of the international MuseWork account. */
+interface GlobalAgent {
+  /** The agent id sent to the upstream. */
+  agent_id: string
+  /** The web channels of this agent. */
+  channels?: { channel_id: string; channel_type?: string }[]
+}
+
+/**
+ * Read the agent and the web channel of one international account.
+ *
+ * The international surface has no standalone channel list: a bare
+ * `/api/v1/channels` call is rejected with 400. The channel id is nested
+ * inside the agent record of `/api/v1/agents`.
+ * @param account - the stored account.
+ * @param base - the resolved base URL.
+ * @param signal - abort signal.
+ * @returns the agent id and the channel id.
+ */
+export async function resolveGlobalAgent(
+  account: LingxiAccount,
+  base: string,
+  signal?: AbortSignal,
+): Promise<{ agentId: string; channelId: string }> {
+  const data = await lingxiJson<{ agents?: GlobalAgent[] }>(account, [base], LX_GLOBAL.agents, {
+    method: 'GET',
+  }, signal)
+  const agent = data?.agents?.[0]
+  const agentId = agent?.agent_id
+  const channelId = agent?.channels?.[0]?.channel_id
+  if (!agentId || !channelId) {
+    throw new UpstreamError('MuseWork 未返回 agent_id/channel_id，请重新登录', { code: 'UPSTREAM_ERROR' })
+  }
+  return { agentId, channelId }
+}
+
 /**
  * Open one cowork session.
  * @param account - the stored account.
@@ -239,8 +306,28 @@ export async function createSession(
   account: LingxiAccount,
   base: string,
   signal?: AbortSignal,
+  global = false,
+  model?: string,
+  reasoningEffort?: string,
 ): Promise<string> {
-  const data = await lingxiJson<{ session_id?: string }>(account, [base], LX_SESSIONS, {
+  if (global || isGlobalBase(base)) {
+    const { agentId, channelId } = await resolveGlobalAgent(account, base, signal)
+    const globalData = await lingxiJson<{ session_id?: string }>(account, [base], LX_GLOBAL.sessions, {
+      method: 'POST',
+      body: {
+        agent_id: agentId,
+        channel_id: channelId,
+        ...model === undefined ? {} : { model_key: model },
+        ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
+      },
+    }, signal)
+    const globalSessionId = globalData?.session_id
+    if (!globalSessionId) {
+      throw new UpstreamError('MuseWork 建会话失败：上游未返回 session_id', { code: 'UPSTREAM_ERROR' })
+    }
+    return globalSessionId
+  }
+  const data = await lingxiJson<{ session_id?: string }>(account, [base], LX_CN.sessions, {
     method: 'POST',
     body: {
       session_type: 'cowork_client',
@@ -282,8 +369,15 @@ export async function createRun(
   model: string,
   text: string,
   signal?: AbortSignal,
+  global = false,
+  reasoningEffort?: string,
 ): Promise<LingxiRun> {
-  const data = await lingxiJson<{ run_id?: string; group_id?: string }>(account, [base], LX_RUNS, {
+  if (global || isGlobalBase(base)) {
+    // The international surface has no run-claim endpoint; the chat call
+    // carries the turn on its own.
+    return { runId: `global-${Date.now()}`, groupId: '' }
+  }
+  const data = await lingxiJson<{ run_id?: string; group_id?: string }>(account, [base], LX_CN.runs, {
     method: 'POST',
     body: {
       client_request_id: String(Date.now()),
@@ -300,6 +394,7 @@ export async function createRun(
         current_mode: 'agent',
         browser_plugin_enabled: false,
       },
+      ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
     },
   }, signal)
   const runId = data?.run_id
@@ -324,6 +419,99 @@ interface LingxiFrame {
   }[]
 }
 
+/** One frame of the international MuseWork event stream. */
+interface GlobalFrame {
+  /** The event name, e.g. `component.content`. */
+  event?: string
+  /** The event payload. */
+  payload?: {
+    /** The streamed text delta. */
+    content_delta?: string
+    /** The payload kind: `text` or `reasoning`. */
+    type?: string
+    /** The complete text of the finished component. */
+    content?: string
+  }
+}
+
+/**
+ * Stream one chat completion of the international MuseWork build.
+ *
+ * The international surface answers with its own event protocol instead of
+ * the OpenAI-style `choices` frames of the domestic build: text arrives as
+ * `component.content` deltas and the whole answer is repeated in the
+ * matching `component.end` frame.
+ * @param options - the account, base, session, model and messages.
+ * @param signal - abort signal.
+ * @yields the upstream events of this turn.
+ */
+async function* streamGlobalChat(
+  options: {
+    account: LingxiAccount
+    base: string
+    sessionId: string
+    model: string
+    messages: LingxiMessage[]
+    reasoningEffort?: string
+  },
+  signal?: AbortSignal,
+): AsyncGenerator<LingxiEvent> {
+  const { account, base, sessionId, model, messages, reasoningEffort } = options
+  const { agentId, channelId } = await resolveGlobalAgent(account, base, signal)
+  const prompt = messages.map((message) => message.content).join('\n\n')
+  const url = new URL(base + LX_GLOBAL.chat)
+  url.searchParams.set('session_id', sessionId)
+  url.searchParams.set('trigger_surface', 'in_app')
+  url.searchParams.set('is_first', 'true')
+  const response = await fetch(url.toString(), {
+    method: 'POST',
+    headers: headersFor(base, account, {}, 'text/event-stream'),
+    body: JSON.stringify({
+      content: [{ type: 'text', text: prompt.length > 0 ? prompt : 'hi' }],
+      user_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      channel_id: channelId,
+      agent_id: agentId,
+      model_key: model,
+      ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
+      subscribe_stream: true,
+    }),
+    signal,
+  })
+  if (!response.ok) {
+    const text = await response.text()
+    throw new UpstreamError('MuseWork 对话返回 ' + response.status + '：' + text.slice(0, 200), {
+      status: response.status,
+      code: classifyStatus(response.status),
+    })
+  }
+  let finished = false
+  for await (const frame of readSse(response.body, signal)) {
+    if (frame.data === '[DONE]') break
+    let parsed: GlobalFrame
+    try {
+      parsed = JSON.parse(frame.data) as GlobalFrame
+    } catch {
+      continue
+    }
+    const event = parsed.event ?? frame.event
+    const payload = parsed.payload
+    if (event === 'component.content' && payload) {
+      const delta = payload.content_delta ?? ''
+      if (delta.length > 0) {
+        if (payload.type === 'reasoning') yield { type: 'reasoning', text: delta }
+        else yield { type: 'text', text: delta }
+      }
+    } else if (event === 'error' || event === 'run.error') {
+      yield { type: 'error', message: payload?.content ?? 'MuseWork 上游返回错误' }
+      return
+    } else if ((event === 'run.end' || event === 'turn.end') && !finished) {
+      finished = true
+      yield { type: 'finish', reason: 'stop' }
+    }
+  }
+  if (!finished) yield { type: 'finish', reason: 'stop' }
+}
+
 /**
  * Stream one chat completion.
  * @param options - account, base, session, run, model and messages.
@@ -338,11 +526,17 @@ export async function* streamChat(
     runId: string
     model: string
     messages: LingxiMessage[]
+    reasoningEffort?: string
   },
   signal?: AbortSignal,
+  global = false,
 ): AsyncGenerator<LingxiEvent> {
-  const { account, base, sessionId, runId, model, messages } = options
-  const response = await fetch(`${base}${LX_CHAT}`, {
+  const { account, base, sessionId, runId, model, messages, reasoningEffort } = options
+  if (global || isGlobalBase(base)) {
+    yield* streamGlobalChat({ account, base, sessionId, model, messages, reasoningEffort }, signal)
+    return
+  }
+  const response = await fetch(`${base}${LX_CN.chat}`, {
     method: 'POST',
     headers: headersFor(base, account, {
       'x-cc-session-id': sessionId,
@@ -402,12 +596,46 @@ export async function* streamChat(
 export async function listModels(
   account: LingxiAccount,
   bases: readonly string[],
+  global = false,
   signal?: AbortSignal,
 ): Promise<ModelEntry[]> {
-  const data = await lingxiJson<{ models?: Record<string, unknown>[] }>(account, bases, LX_PLANS, {
+  const data = await lingxiJson<{ models?: Record<string, unknown>[] }>(account, bases, pathsFor(global).plans, {
     method: 'GET',
   }, signal)
-  return parsePlansModels(data?.models ?? [])
+  const models = data?.models ?? []
+  return global ? parseGlobalModels(models) : parsePlansModels(models)
+}
+
+/**
+ * Parse the model catalog of the international MuseWork build.
+ *
+ * The international catalog reports `key` (the model key sent to the
+ * upstream), `name`, `available`, `reasoning_efforts` and
+ * `default_reasoning_effort`.
+ * @param models - the raw model entries.
+ * @returns the catalog entries.
+ */
+export function parseGlobalModels(models: readonly Record<string, unknown>[]): ModelEntry[] {
+  const out: ModelEntry[] = []
+  for (const model of models) {
+    const id = typeof model.key === 'string' ? model.key : ''
+    if (!id) continue
+    const entry: ModelEntry = { id, name: typeof model.name === 'string' && model.name.length > 0 ? model.name : id }
+    if (typeof model.description === 'string' && model.description.length > 0) entry.description = model.description
+    if (model.supports_images === true) entry.supportsImages = true
+    const levels = model.reasoning_efforts
+    if (Array.isArray(levels)) {
+      const picked = levels.filter((level): level is string => typeof level === 'string' && level.length > 0)
+      if (picked.length > 0) entry.thinkingLevels = picked
+    }
+    const fallbackLevel = model.default_reasoning_effort
+    if (typeof fallbackLevel === 'string' && fallbackLevel.length > 0) entry.defaultThinkingLevel = fallbackLevel
+    if (model.available === false) {
+      entry.description = (entry.description ? entry.description + ' ' : '') + '（当前不可用）'
+    }
+    out.push(entry)
+  }
+  return out
 }
 
 /**
@@ -443,6 +671,13 @@ export function parsePlansModels(models: readonly Record<string, unknown>[]): Mo
     }
     if (typeof model.intro === 'string' && model.intro.length > 0) entry.description = model.intro
     if (model.support_multimodal === true) entry.supportsImages = true
+    const levels = model.reasoning_efforts
+    if (Array.isArray(levels)) {
+      const picked = levels.filter((level): level is string => typeof level === 'string' && level.length > 0)
+      if (picked.length > 0) entry.thinkingLevels = picked
+    }
+    const fallbackLevel = model.default_reasoning_effort
+    if (typeof fallbackLevel === 'string' && fallbackLevel.length > 0) entry.defaultThinkingLevel = fallbackLevel
     out.push(entry)
   }
   return out
@@ -458,9 +693,10 @@ export function parsePlansModels(models: readonly Record<string, unknown>[]): Mo
 export async function fetchBalance(
   account: LingxiAccount,
   bases: readonly string[],
+  global = false,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown> | undefined> {
-  const data = await lingxiJson<Record<string, unknown> | undefined>(account, bases, LX_BALANCE, {
+  const data = await lingxiJson<Record<string, unknown> | undefined>(account, bases, pathsFor(global).balance, {
     method: 'GET',
   }, signal)
   return data ?? undefined

@@ -2,7 +2,12 @@
 
 import { AccountStore } from './accounts.ts'
 import { UpstreamError } from './errors.ts'
-import { LINGXI_FALLBACK_MODELS, TABBIT_FALLBACK_MODELS, isPremiumTabbitModel } from './models.ts'
+import {
+  LINGXI_FALLBACK_MODELS,
+  LINGXI_GLOBAL_FALLBACK_MODELS,
+  TABBIT_FALLBACK_MODELS,
+  isPremiumTabbitModel,
+} from './models.ts'
 import { toPromptMessages, toSinglePrompt } from './prompt.ts'
 import type { LingxiAccount, ModelEntry, ProviderRoute, TabbitAccount } from './types.ts'
 import {
@@ -67,6 +72,8 @@ export interface GenerateOptionsLike {
   messages?: readonly unknown[]
   /** Abort signal of the call. */
   signal?: AbortSignal
+  /** The reasoning effort the caller selected, when the model offers levels. */
+  reasoningEffort?: string
 }
 
 /** One model entry in the catalog shape the runtime validates. */
@@ -95,6 +102,8 @@ export interface LlmResolvedModelInfoLike {
   context?: { contextWindow: number }
   /** Optional default output token budget. */
   defaultMaxTokens?: number
+  /** Optional selectable reasoning efforts. */
+  reasoning?: { efforts: { id: string; name: string }[]; defaultEffort?: string }
 }
 
 /** The prepared call shape the runtime expects from an adapter. */
@@ -257,19 +266,36 @@ async function* streamLingxi(
   options: GenerateOptionsLike,
 ): AsyncGenerator<StreamChunk> {
   const account = await requireAccount(store, route)
+  const global = route === 'lingxi-global'
   const defaults = route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES
   const bases = basesFor(account, defaults)
-  const base = await resolveBase(account, bases, options.signal)
+  const base = await resolveBase(account, bases, options.signal, global)
   const messages = toPromptMessages(options)
   const prompt = messages.map((message) => message.content).join('\n\n')
 
   const cacheKey = `${route}:${account.sid}`
   let sessionId = readCachedSession(cacheKey)
   if (!sessionId) {
-    sessionId = await createSession(account, base, options.signal)
+    sessionId = await createSession(
+      account,
+      base,
+      options.signal,
+      global,
+      options.model,
+      options.reasoningEffort,
+    )
     writeCachedSession(cacheKey, sessionId)
   }
-  const run = await createRun(account, base, sessionId, options.model, prompt, options.signal)
+  const run = await createRun(
+    account,
+    base,
+    sessionId,
+    options.model,
+    prompt,
+    options.signal,
+    global,
+    options.reasoningEffort,
+  )
 
   const emitter = createBlockEmitter()
   let finished = false
@@ -281,7 +307,8 @@ async function* streamLingxi(
       runId: run.runId,
       model: options.model,
       messages,
-    }, options.signal)) {
+      reasoningEffort: options.reasoningEffort,
+    }, options.signal, global)) {
       if (event.type === 'text') {
         yield* emitter.emitText(event.text)
       } else if (event.type === 'reasoning') {
@@ -347,8 +374,14 @@ async function* streamTabbit(
 
   const emitter = createBlockEmitter()
   const events = isPremiumTabbitModel(options.model)
-    ? streamChatV3({ account, roomId, prompt, model: options.model }, options.signal)
-    : streamChatV1({ account, roomId, prompt, model: options.model }, options.signal)
+    ? streamChatV3(
+        { account, roomId, prompt, model: options.model, reasoningEffort: options.reasoningEffort },
+        options.signal,
+      )
+    : streamChatV1(
+        { account, roomId, prompt, model: options.model, reasoningEffort: options.reasoningEffort },
+        options.signal,
+      )
 
   try {
     for await (const event of events) {
@@ -415,18 +448,30 @@ export function createAdapter(route: ProviderRoute, store: AccountStore): Adapte
         models = await listRouteModels(route, store)
       } catch {
         // 账号存在但上游拒绝（401/429 等）时不回退到内置目录，避免把假列表当可用模型。
-        models = (await store.read(route)) ? [] : [...(route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS)]
+        models = (await store.read(route)) ? [] : [...fallbackFor(route)]
       }
       const seen = new Set<string>()
       const out: LlmModelInfoLike[] = []
       for (const model of models) {
         if (!model.id || seen.has(model.id)) continue
         seen.add(model.id)
+        const levels = model.thinkingLevels
         out.push({
           provider,
           id: model.id,
           name: model.name || model.id,
           ...model.description === undefined ? {} : { description: model.description },
+          ...levels && levels.length > 0
+            ? {
+              reasoning: {
+                efforts: levels.map((level) => ({
+                  id: level,
+                  name: level.charAt(0).toUpperCase() + level.slice(1),
+                })),
+                ...model.defaultThinkingLevel === undefined ? {} : { defaultEffort: model.defaultThinkingLevel },
+              },
+            }
+            : {},
         })
       }
       return out
@@ -444,7 +489,7 @@ export function createAdapter(route: ProviderRoute, store: AccountStore): Adapte
       // budget so switching always has a positive contextWindow.
       const contextWindow = typeof configured === 'number' && Number.isInteger(configured) && configured > 0
         ? configured
-        : route === 'tabbit' ? DEFAULT_TABBIT_CONTEXT_WINDOW : undefined
+        : DEFAULT_TABBIT_CONTEXT_WINDOW
       const maxTokens = entry?.maxTokens
       return {
         provider,
@@ -452,6 +497,7 @@ export function createAdapter(route: ProviderRoute, store: AccountStore): Adapte
         name: entry?.name || model,
         ...entry?.description === undefined ? {} : { description: entry.description },
         ...contextWindow !== undefined ? { context: { contextWindow } } : {},
+        ...reasoningFor(route, entry),
         ...typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0
           ? { defaultMaxTokens: maxTokens }
           : {},
@@ -473,6 +519,41 @@ export function createAdapter(route: ProviderRoute, store: AccountStore): Adapte
 }
 
 /**
+ * Pick the offline model catalog of a route.
+ * @param route - the provider route.
+ * @returns the fallback catalog for that route.
+ */
+function fallbackFor(route: ProviderRoute): readonly ModelEntry[] {
+  if (route === 'tabbit') return TABBIT_FALLBACK_MODELS
+  if (route === 'lingxi-global') return LINGXI_GLOBAL_FALLBACK_MODELS
+  return LINGXI_FALLBACK_MODELS
+}
+
+/**
+ * Build the selectable reasoning levels of one model, when its catalog declares
+ * them.
+ * @param route - the provider route.
+ * @param entry - the resolved catalog entry.
+ * @returns the `reasoning` field, or an empty object when none can be offered.
+ */
+function reasoningFor(
+  route: ProviderRoute,
+  entry: ModelEntry | undefined,
+): { reasoning?: { efforts: { id: string; name: string }[]; defaultEffort?: string } } {
+  const levels = entry?.thinkingLevels
+  if (!levels || levels.length === 0) return {}
+  return {
+    reasoning: {
+      efforts: levels.map((level) => ({
+        id: level,
+        name: level.charAt(0).toUpperCase() + level.slice(1),
+      })),
+      ...entry?.defaultThinkingLevel === undefined ? {} : { defaultEffort: entry.defaultThinkingLevel },
+    },
+  }
+}
+
+/**
  * Find one model entry of a route, preferring the offline catalog.
  * @param route - the provider route.
  * @param store - the credential store.
@@ -484,7 +565,7 @@ async function findRouteModel(
   store: AccountStore,
   model: string,
 ): Promise<ModelEntry | undefined> {
-  const fallback = route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS
+  const fallback = fallbackFor(route)
   let models: ModelEntry[] = []
   try {
     models = await listRouteModels(route, store)
@@ -508,13 +589,17 @@ async function findRouteModel(
  */
 export async function listRouteModels(route: ProviderRoute, store: AccountStore): Promise<ModelEntry[]> {
   const account = await store.read(route)
-  const fallback = route === 'tabbit' ? TABBIT_FALLBACK_MODELS : LINGXI_FALLBACK_MODELS
+  const fallback = fallbackFor(route)
   if (!account) {
     return [...fallback]
   }
   const live = route === 'tabbit'
     ? await listTabbitModels(account as TabbitAccount)
-    : await listLingxiModels(account as LingxiAccount, basesFor(account as LingxiAccount, route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES))
+    : await listLingxiModels(
+        account as LingxiAccount,
+        basesFor(account as LingxiAccount, route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES),
+        route === 'lingxi-global',
+      )
   return mergeCatalogs(fallback, live)
 }
 
