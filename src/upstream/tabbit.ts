@@ -39,6 +39,31 @@ export const TABBIT_USER_AGENT =
 /** Default Chrome client id of the consistency header. */
 export const TABBIT_CLIENT_ID = 'tabbit-browser'
 
+/**
+ * Minimum spacing between two Tabbit requests, in milliseconds.
+ *
+ * The upstream answers 429 when it is called too often, so the plugin keeps
+ * its own requests apart instead of letting a burst trip the limiter.
+ */
+export const MIN_REQUEST_INTERVAL_MS = 1200
+
+/** The last request time of every Tabbit base, by base URL. */
+const lastRequestAt = new Map<string, number>()
+
+/**
+ * Wait until the given Tabbit base may be called again.
+ * @param base - the upstream base URL.
+ * @returns a promise that resolves when the call may go out.
+ */
+export async function throttleRequest(base: string): Promise<void> {
+  const previous = lastRequestAt.get(base) ?? 0
+  const wait = previous + MIN_REQUEST_INTERVAL_MS - Date.now()
+  lastRequestAt.set(base, Date.now())
+  if (wait <= 0) return
+  await new Promise((resolve) => setTimeout(resolve, wait))
+  lastRequestAt.set(base, Date.now())
+}
+
 /** One event produced by the upstream chat stream. */
 export type TabbitEvent =
   | { type: 'text'; text: string }
@@ -145,6 +170,7 @@ function headersFor(
  * @returns the catalog entries.
  */
 export async function listModels(account: TabbitAccount, signal?: AbortSignal): Promise<ModelEntry[]> {
+  await throttleRequest(baseFor(account))
   const base = baseFor(account)
   const cacheKey = `${base}|${createHash('sha256').update(account.token ?? '').digest('hex').slice(0, 16)}`
   const cached = catalogCache.get(cacheKey)
@@ -423,6 +449,7 @@ function readString(value: unknown, keys: readonly string[]): string | undefined
  */
 export async function createRoom(account: TabbitAccount, signal?: AbortSignal): Promise<string> {
   const base = baseFor(account)
+  await throttleRequest(base)
   const response = await fetch(`${base}${PATH_PANEL_SESSION}`, {
     method: 'POST',
     headers: headersFor(base, account, {

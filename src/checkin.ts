@@ -196,6 +196,25 @@ async function globalState(account: LingxiAccount): Promise<CheckInState> {
 }
 
 /**
+ * Describe one upstream failure in plain Chinese.
+ *
+ * The upstream reports a banned account and an exhausted balance with their
+ * own error codes, and both deserve a sentence the user can act on.
+ * @param error - the thrown error.
+ * @returns the Chinese description.
+ */
+export function describeCheckInError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('ACCOUNT_BANNED') || message.includes('Account has been banned')) {
+    return '上游把这个账号封禁了，请到官网申诉或换一个账号'
+  }
+  if (message.includes('credit_shortage') || message.includes('Not Enough Credits')) {
+    return '上游余额不足，需要在官网充值或升级套餐'
+  }
+  return message
+}
+
+/**
  * Read the reward state of one route.
  *
  * @param route - the provider route.

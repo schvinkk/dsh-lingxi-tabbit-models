@@ -6,7 +6,7 @@ import { AccountStore } from './accounts.ts'
 import { ROUTE_LABELS, createAdapter, listRouteModels } from './adapter.ts'
 import { UpstreamError } from './errors.ts'
 import { LOGIN_SPECS, LoginManager } from './login/session.ts'
-import { claimCheckIn, readCheckInState } from './checkin.ts'
+import { claimCheckIn, describeCheckInError, readCheckInState } from './checkin.ts'
 import { runSelfTest } from './selftest.ts'
 import { PROVIDER_ROUTES, type ProviderRoute } from './types.ts'
 import { PLUGIN_VERSION } from './attribution.ts'
@@ -438,8 +438,7 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
         const state = await readCheckInState(route, account)
         sendJson(res, 200, state)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        sendJson(res, 502, { error: message })
+        sendJson(res, 502, { error: describeCheckInError(error) })
       }
     },
   }))

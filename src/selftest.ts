@@ -14,7 +14,7 @@
  */
 
 import { createAdapter, listRouteModels } from './adapter.ts'
-import { readCheckInState } from './checkin.ts'
+import { describeCheckInError, readCheckInState } from './checkin.ts'
 import type { AccountStore } from './accounts.ts'
 import { UpstreamError } from './errors.ts'
 import type { ProviderRoute } from './types.ts'
@@ -62,7 +62,7 @@ async function step(
     const detail = await run()
     return { name, ok: true, detail, ms: Date.now() - started }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = describeCheckInError(error)
     return { name, ok: false, detail: message.slice(0, 300), ms: Date.now() - started }
   }
 }

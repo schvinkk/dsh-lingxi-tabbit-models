@@ -47,6 +47,32 @@ function pathsFor(global: boolean): typeof LX_CN {
  */
 export const MAX_RESERVED_OUTPUT_TOKENS = 8192
 
+/**
+ * Minimum spacing between two requests of the same upstream, in milliseconds.
+ *
+ * The MuseWork surface bans accounts that call it too often, so the plugin
+ * keeps its own requests apart instead of letting a burst of checks trip the
+ * upstream's rate limiter.
+ */
+export const MIN_REQUEST_INTERVAL_MS = 1200
+
+/** The last request time of every upstream base, by base URL. */
+const lastRequestAt = new Map<string, number>()
+
+/**
+ * Wait until the given upstream may be called again.
+ * @param base - the upstream base URL.
+ * @returns a promise that resolves when the call may go out.
+ */
+export async function throttleRequest(base: string): Promise<void> {
+  const previous = lastRequestAt.get(base) ?? 0
+  const wait = previous + MIN_REQUEST_INTERVAL_MS - Date.now()
+  lastRequestAt.set(base, Date.now())
+  if (wait <= 0) return
+  await new Promise((resolve) => setTimeout(resolve, wait))
+  lastRequestAt.set(base, Date.now())
+}
+
 /** True when a base URL points at the international MuseWork host. */
 function isGlobalBase(base: string): boolean {
   return /^https?:\/\/[^/]*museai\.im(?:\/|$)/i.test(base)
@@ -190,6 +216,7 @@ async function lingxiJson<T>(
 ): Promise<T> {
   let lastError: unknown
   for (const base of bases) {
+    await throttleRequest(base)
     let response: Response
     try {
       response = await fetch(`${base}${path}`, {
