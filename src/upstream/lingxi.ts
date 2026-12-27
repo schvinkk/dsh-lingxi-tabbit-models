@@ -423,10 +423,14 @@ interface LingxiFrame {
 interface GlobalFrame {
   /** The event name, e.g. `component.content`. */
   event?: string
+  /** The kind of the streamed component: `reply` or `reasoning`. */
+  component_type?: string
   /** The event payload. */
   payload?: {
-    /** The streamed text delta. */
+    /** The streamed text delta of a reply component. */
     content_delta?: string
+    /** The streamed delta of a reasoning component. */
+    delta?: string
     /** The payload kind: `text` or `reasoning`. */
     type?: string
     /** The complete text of the finished component. */
@@ -496,10 +500,15 @@ async function* streamGlobalChat(
     const event = parsed.event ?? frame.event
     const payload = parsed.payload
     if (event === 'component.content' && payload) {
-      const delta = payload.content_delta ?? ''
-      if (delta.length > 0) {
-        if (payload.type === 'reasoning') yield { type: 'reasoning', text: delta }
-        else yield { type: 'text', text: delta }
+      // The upstream marks the reasoning stream with the component type
+      // `reasoning`; its deltas arrive in `payload.delta`, while the reply
+      // text arrives in `payload.content_delta`.
+      const reasoningDelta = payload.delta ?? ''
+      if (parsed.component_type === 'reasoning' && reasoningDelta.length > 0) {
+        yield { type: 'reasoning', text: reasoningDelta }
+      } else {
+        const delta = payload.content_delta ?? reasoningDelta
+        if (delta.length > 0) yield { type: 'text', text: delta }
       }
     } else if (event === 'error' || event === 'run.error') {
       yield { type: 'error', message: payload?.content ?? 'MuseWork 上游返回错误' }
