@@ -14,6 +14,7 @@
  */
 
 import { createAdapter, listRouteModels } from './adapter.ts'
+import { readCheckInState } from './checkin.ts'
 import type { AccountStore } from './accounts.ts'
 import { UpstreamError } from './errors.ts'
 import type { ProviderRoute } from './types.ts'
@@ -86,6 +87,14 @@ export async function runSelfTest(route: ProviderRoute, store: AccountStore): Pr
     return { route, ok: false, steps, at: Date.now() }
   }
 
+  steps.push(await step('额度', async () => {
+    const state = await readCheckInState(route, account)
+    if (!state.supported) return '该上游不消耗额度'
+    return state.balance === undefined
+      ? state.message
+      : `余额 ${state.balance} ${state.unit ?? ''}，${state.message}`
+  }))
+
   steps.push(await step('模型目录', async () => {
     const models = await listRouteModels(route, store)
     if (models.length === 0) throw new UpstreamError('上游没有返回任何模型', { code: 'UPSTREAM_ERROR' })
@@ -111,7 +120,12 @@ export async function runSelfTest(route: ProviderRoute, store: AccountStore): Pr
     })) {
       if (chunk.type === 'text-delta') text += chunk.text
     }
-    if (text.trim().length === 0) throw new UpstreamError('上游没有返回任何文本', { code: 'UPSTREAM_ERROR' })
+    if (text.trim().length === 0) {
+      throw new UpstreamError(
+        '上游没有返回任何文本（常见原因：账号额度不足、被限流，或模型不可用）',
+        { code: 'UPSTREAM_ERROR' },
+      )
+    }
     return `返回「${text.trim().slice(0, 40)}」`
   }))
 
@@ -157,7 +171,9 @@ export async function runSelfTest(route: ProviderRoute, store: AccountStore): Pr
     for await (const chunk of adapter.stream({ provider: route, model, messages })) {
       if (chunk.type === 'text-delta') text += chunk.text
     }
-    if (text.trim().length === 0) throw new UpstreamError('长对话没有返回任何文本', { code: 'UPSTREAM_ERROR' })
+    if (text.trim().length === 0) {
+      throw new UpstreamError('长对话没有返回任何文本（常见原因：账号额度不足或被限流）', { code: 'UPSTREAM_ERROR' })
+    }
     return `${messages.length} 条消息仍有回复`
   }))
 
