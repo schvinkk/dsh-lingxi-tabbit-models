@@ -86,3 +86,21 @@ export function toSinglePrompt(options: {
     .map((message) => `[${message.role}]\n${message.content}`)
     .join('\n\n')
 }
+
+/**
+ * Trim one prompt to the size the upstream accepts.
+ *
+ * The Tabbit chat transport answers an empty reply above roughly 20,000
+ * characters, so a long conversation has to be trimmed before it is sent. The
+ * newest messages are kept and the oldest ones are dropped, because the recent
+ * turns carry the question the model has to answer.
+ * @param prompt - the rendered transcript.
+ * @param maxChars - the maximum size the upstream accepts.
+ * @returns the trimmed transcript.
+ */
+export function trimPrompt(prompt: string, maxChars: number): string {
+  if (prompt.length <= maxChars) return prompt
+  const marker = '\n\n[... 较早的对话已省略 ...]\n\n'
+  const budget = Math.max(0, maxChars - marker.length)
+  return marker + prompt.slice(prompt.length - budget)
+}

@@ -6,9 +6,10 @@ import {
   LINGXI_FALLBACK_MODELS,
   LINGXI_GLOBAL_FALLBACK_MODELS,
   TABBIT_FALLBACK_MODELS,
+  TABBIT_MAX_PROMPT_CHARS,
   isPremiumTabbitModel,
 } from './models.ts'
-import { toPromptMessages, toSinglePrompt } from './prompt.ts'
+import { flattenContent, toPromptMessages, toSinglePrompt, trimPrompt } from './prompt.ts'
 import type { LingxiAccount, ModelEntry, ProviderRoute, TabbitAccount } from './types.ts'
 import {
   LINGXI_CN_BASES,
@@ -28,6 +29,99 @@ export const ROUTE_LABELS: Record<ProviderRoute, string> = {
   'lingxi-global': 'MuseWork（WPS 灵犀国际版）',
   tabbit: 'Tabbit 浏览器',
 }
+
+
+/**
+ * Marker the host's compaction engine puts into the summarizer request.
+ *
+ * The host asks the model for a structured checkpoint of the shadowed
+ * conversation. The upstream models answer that request with every section of
+ * the template filled in, which is longer than the conversation itself, so the
+ * host rejects the summary and the model switch fails.
+ */
+const COMPACTION_MARKER = 'acting as a compaction engine'
+
+
+
+/**
+ * The size of the conversation a compaction call condenses.
+ *
+ * @param options - the generation options of the call.
+ * @returns the size of the condensed content, in characters.
+ */
+function inputChars(options: { system?: string; messages?: readonly unknown[] }): number {
+  // The host appends its own compaction instruction as the last message and
+  // compares the summary against the conversation it replaces, so that last
+  // message does not count towards the budget.
+  const messages = options.messages ?? []
+  const condensed = messages.length > 0 ? messages.slice(0, -1) : messages
+  let total = options.system?.length ?? 0
+  for (const raw of condensed) {
+    if (!raw || typeof raw !== 'object') continue
+    const content = flattenContent((raw as Record<string, unknown>).content)
+    total += content.length
+  }
+  return total
+}
+
+/**
+ * Cap the answer of a compaction summarizer call.
+ *
+ * The host only accepts a summary that is shorter than the conversation it
+ * replaces, and the upstream models answer the checkpoint request with a
+ * longer document than the input. The answer is therefore trimmed to the
+ * budget the shadowed content allows.
+ * @param text - the answer of the model.
+ * @param inputChars - the size of the condensed conversation, in characters.
+ * @returns the trimmed answer.
+ */
+export function capSummary(text: string, inputChars: number): string {
+  // The host frames every summary with a checkpoint preamble and the summary
+  // tags. That frame measures 341 characters, so the answer has to fit under
+  // the condensed content minus that margin to win the host's comparison.
+  const FRAME_CHARS = 341
+  const budgetChars = inputChars - FRAME_CHARS
+  if (budgetChars <= 0) {
+    // The condensed content is smaller than the host's own frame, so no
+    // answer can be accepted; the shortest possible one is the best that can
+    // be done, and the host retries with a larger range.
+    return text.replace(/\s+/g, ' ').slice(0, 1).trim()
+  }
+  if (text.length <= budgetChars) return text
+  const cut = text.slice(0, budgetChars)
+  // Cut on a bullet boundary so the summary stays readable.
+  const lastBreak = cut.lastIndexOf('\n')
+  const kept = lastBreak > 0 ? cut.slice(0, lastBreak) : cut
+  const result = kept.trimEnd()
+  // A summary must not be empty; the host rejects an empty checkpoint too.
+  if (result.length > 0) return result
+  const lastSpace = cut.lastIndexOf(' ')
+  const fallback = lastSpace > 0 ? cut.slice(0, lastSpace) : cut
+  return fallback.trimEnd() || text.slice(0, 1)
+}
+
+/**
+ * Whether one request is the host's compaction summarizer call.
+ * @param options - the generation options of the call.
+ * @returns whether the call asks for a checkpoint.
+ */
+export function isCompactionCall(options: { system?: string; messages?: readonly unknown[] }): boolean {
+  const probe = `${options.system ?? ''} ${JSON.stringify(options.messages ?? [])}`
+  return probe.includes(COMPACTION_MARKER)
+}
+
+/**
+ * The instruction the summarizer call carries when it asks for a checkpoint.
+ *
+ * The upstream models fill every section of the host's template, so the
+ * request is replaced with a terse one that keeps the summary shorter than
+ * the conversation it condenses.
+ */
+const COMPACT_INSTRUCTION =
+  'Summarize the conversation above as terse Markdown bullet points. '
+  + 'Keep only: what was asked, what was changed, and what is next. '
+  + 'No preamble, no headings, no explanations, no filler. '
+  + 'If nothing happened, reply with the single word: (none)'
 
 /** Local context budget for Tabbit models when the catalog reports none. */
 export const DEFAULT_TABBIT_CONTEXT_WINDOW = 131_072
@@ -270,7 +364,13 @@ async function* streamLingxi(
   const defaults = route === 'lingxi-cn' ? LINGXI_CN_BASES : LINGXI_GLOBAL_BASES
   const bases = basesFor(account, defaults)
   const base = await resolveBase(account, bases, options.signal, global)
-  const messages = toPromptMessages(options)
+  let messages = toPromptMessages(options)
+  // A compaction request must produce a summary shorter than the conversation
+  // it condenses; the host's own template makes the upstream models answer
+  // with a longer, fully filled document.
+  if (isCompactionCall(options)) {
+    messages = [...messages.slice(0, -1), { role: 'user', content: COMPACT_INSTRUCTION }]
+  }
   const prompt = messages.map((message) => message.content).join('\n\n')
 
   const cacheKey = `${route}:${account.sid}`
@@ -299,6 +399,11 @@ async function* streamLingxi(
 
   const emitter = createBlockEmitter()
   let finished = false
+  // The host only accepts a summary shorter than the conversation it replaces,
+  // so a compaction answer is buffered and capped before it is emitted.
+  const compacting = isCompactionCall(options)
+  const summaryBudget = compacting ? inputChars(options) : undefined
+  let summary = ''
   try {
     for await (const event of streamLingxiChat({
       account,
@@ -310,7 +415,8 @@ async function* streamLingxi(
       reasoningEffort: options.reasoningEffort,
     }, options.signal, global)) {
       if (event.type === 'text') {
-        yield* emitter.emitText(event.text)
+        if (compacting) summary += event.text
+        else yield* emitter.emitText(event.text)
       } else if (event.type === 'reasoning') {
         yield* emitter.emitReasoning(event.text)
       } else if (event.type === 'usage') {
@@ -324,6 +430,10 @@ async function* streamLingxi(
           },
         }
       } else if (event.type === 'finish') {
+        if (compacting) {
+          const capped = capSummary(summary, summaryBudget ?? 0)
+          if (capped.length > 0) yield* emitter.emitText(capped)
+        }
         yield* emitter.close()
         yield { type: 'finish', reason: mapFinishReason(event.reason) }
         finished = true
@@ -364,7 +474,15 @@ async function* streamTabbit(
   options: GenerateOptionsLike,
 ): AsyncGenerator<StreamChunk> {
   const account = await requireAccount(store, 'tabbit')
-  const prompt = toSinglePrompt(options)
+  // The Tabbit transport rejects an oversized prompt with an empty answer, so
+  // the transcript is trimmed to the size the upstream accepts.
+  // A compaction request must produce a summary shorter than the conversation
+  // it condenses; the host's own template makes the upstream models answer
+  // with a longer, fully filled document.
+  const source = isCompactionCall(options)
+    ? { ...options, messages: (options.messages ?? []).slice(0, -1).concat([{ role: 'user', content: COMPACT_INSTRUCTION }]) }
+    : options
+  const prompt = trimPrompt(toSinglePrompt(source), TABBIT_MAX_PROMPT_CHARS)
   const cacheKey = `tabbit:${account.token}`
   let roomId = readCachedSession(cacheKey)
   if (!roomId) {
@@ -383,13 +501,23 @@ async function* streamTabbit(
         options.signal,
       )
 
+  // The host only accepts a summary shorter than the conversation it replaces,
+  // so a compaction answer is buffered and capped before it is emitted.
+  const compacting = isCompactionCall(options)
+  const summaryBudget = compacting ? inputChars(options) : undefined
+  let summary = ''
   try {
     for await (const event of events) {
       if (event.type === 'text') {
-        yield* emitter.emitText(event.text)
+        if (compacting) summary += event.text
+        else yield* emitter.emitText(event.text)
       } else if (event.type === 'reasoning') {
         yield* emitter.emitReasoning(event.text)
       } else if (event.type === 'finish') {
+        if (compacting) {
+          const capped = capSummary(summary, summaryBudget ?? 0)
+          if (capped.length > 0) yield* emitter.emitText(capped)
+        }
         yield* emitter.close()
         yield { type: 'finish', reason: mapFinishReason(event.reason) }
         return

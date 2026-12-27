@@ -38,6 +38,15 @@ function pathsFor(global: boolean): typeof LX_CN {
   return global ? LX_GLOBAL : LX_CN
 }
 
+/**
+ * Upper bound of the output budget the host reserves per request.
+ *
+ * The host subtracts this reservation from the context window before it
+ * computes its compaction threshold, so a large value leaves no pressure
+ * budget and every model switch fails to compact.
+ */
+export const MAX_RESERVED_OUTPUT_TOKENS = 8192
+
 /** True when a base URL points at the international MuseWork host. */
 function isGlobalBase(base: string): boolean {
   return /^https?:\/\/[^/]*museai\.im(?:\/|$)/i.test(base)
@@ -259,6 +268,29 @@ export async function resolveBase(
   })
 }
 
+/** Reasoning-effort values the international MuseWork surface accepts. */
+const GLOBAL_REASONING_EFFORTS = ['low', 'medium', 'high', 'extra_high', 'max'] as const
+
+/**
+ * Normalize one reasoning effort for the international MuseWork build.
+ *
+ * The upstream rejects the whole session request with 400 when the effort is
+ * missing or outside its own vocabulary, so an unset or foreign level is
+ * mapped onto the closest accepted one.
+ * @param effort - the requested effort.
+ * @param fallback - the level to use when the request carries none.
+ * @returns an accepted effort id.
+ */
+export function normalizeGlobalEffort(effort: string | undefined, fallback = 'medium'): string {
+  if (effort === undefined) return fallback
+  const wanted = effort.trim().toLowerCase()
+  if ((GLOBAL_REASONING_EFFORTS as readonly string[]).includes(wanted)) return wanted
+  if (wanted === 'minimal') return 'low'
+  if (wanted === 'off' || wanted === 'none' || wanted === 'xhigh') return 'low'
+  if (wanted === 'ultra' || wanted === 'maximum') return 'max'
+  return fallback
+}
+
 /** One agent of the international MuseWork account. */
 interface GlobalAgent {
   /** The agent id sent to the upstream. */
@@ -318,7 +350,7 @@ export async function createSession(
         agent_id: agentId,
         channel_id: channelId,
         ...model === undefined ? {} : { model_key: model },
-        ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
+        reasoning_effort: normalizeGlobalEffort(reasoningEffort),
       },
     }, signal)
     const globalSessionId = globalData?.session_id
@@ -476,7 +508,7 @@ async function* streamGlobalChat(
       channel_id: channelId,
       agent_id: agentId,
       model_key: model,
-      ...reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort },
+      reasoning_effort: normalizeGlobalEffort(reasoningEffort),
       subscribe_stream: true,
     }),
     signal,
@@ -512,6 +544,16 @@ async function* streamGlobalChat(
       }
     } else if (event === 'error' || event === 'run.error') {
       yield { type: 'error', message: payload?.content ?? 'MuseWork 上游返回错误' }
+      return
+    } else if (event === 'blocking.notice') {
+      // The upstream reports an exhausted balance as a blocking notice rather
+      // than an error, so it has to be surfaced here; otherwise the turn ends
+      // with an empty answer.
+      const notice = (parsed as { content?: { message?: string; title?: string } }).content
+      yield {
+        type: 'error',
+        message: notice?.message ?? notice?.title ?? 'MuseWork 上游拒绝了本次请求',
+      }
       return
     } else if ((event === 'run.end' || event === 'turn.end') && !finished) {
       finished = true
@@ -676,7 +718,10 @@ export function parsePlansModels(models: readonly Record<string, unknown>[]): Mo
       }
     }
     if (typeof model.max_new_tokens === 'number' && model.max_new_tokens > 0) {
-      entry.maxTokens = model.max_new_tokens
+      // The host reserves the reported output budget out of the context window
+      // before it decides when to compact, so a huge upstream value shrinks
+      // the compaction threshold until every model switch fails to compact.
+      entry.maxTokens = Math.min(model.max_new_tokens, MAX_RESERVED_OUTPUT_TOKENS)
     }
     if (typeof model.intro === 'string' && model.intro.length > 0) entry.description = model.intro
     if (model.support_multimodal === true) entry.supportsImages = true

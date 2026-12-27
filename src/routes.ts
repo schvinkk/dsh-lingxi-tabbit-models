@@ -285,6 +285,23 @@ export function registerRoutes(ctx: any, store: AccountStore, login: LoginManage
 
   disposers.push(ctx.webServer.register({
     kind: 'exact',
+    path: `${API_BASE}/resolve-debug`,
+    handler: async (req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const route = asRoute(url.searchParams.get('route') ?? '')
+      const model = url.searchParams.get('model') ?? ''
+      if (!route || !model) {
+        sendJson(res, 400, { error: 'route and model are required' })
+        return
+      }
+      const adapter = createRouteAdapter(route, store)
+      const info = await adapter.resolveModel(route, model)
+      sendJson(res, 200, { route, model, info })
+    },
+  }))
+
+  disposers.push(ctx.webServer.register({
+    kind: 'exact',
     path: `${API_BASE}/v1/models`,
     handler: async (_req: IncomingMessage, res: ServerResponse) => {
       const data: { id: string; object: string; owned_by: string }[] = []
