@@ -6,6 +6,8 @@
   <code>WPS 灵犀（国内版）</code> · <code>WPS 灵犀（海外版）</code> · <code>Tabbit 浏览器</code> · OpenAI 兼容接口
 </p>
 
+<p align="center"><img src="docs/assets/banner.png" alt="Lingxi × Tabbit Models 横幅"></p>
+
 ---
 
 ## 这是什么
@@ -29,9 +31,17 @@
 
 ## 面板长这样
 
-![DSH 里的「灵犀 / Tabbit 模型」面板](docs/screenshot.png)
+![DSH 里的「灵犀 / Tabbit 模型」面板（功能示意图）](docs/assets/panel-preview.png)
+
+<sub>界面结构示意图（依据真实面板字段绘制，非真机截图；实际界面以安装后的插件面板为准）。</sub>
 
 三条线路各一张卡片：点「一键登录」自动授权，或手动粘贴凭据 → 保存凭据 → 刷新模型看当前可用模型。
+
+## 三条线路如何工作
+
+![Lingxi × Tabbit Models 架构示意图](docs/assets/architecture.png)
+
+<sub>架构示意图（依据 `src/` 架构与登录流程绘制）。</sub>
 
 ## 安装
 
