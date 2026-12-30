@@ -1,6 +1,6 @@
 {
   "name": "dsh-lingxi-tabbit-models",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Account-backed LLM reverse proxy for WPS Lingxi and Tabbit",
   "license": "MIT",
   "type": "module",
@@ -45,8 +45,8 @@
     }
   },
   "devDependencies": {
-    "esbuild": "0.27.7",
     "@types/react": "~18.3.1",
+    "esbuild": "0.28.2",
     "react": "^18.2.0"
   },
   "files": [
@@ -54,7 +54,7 @@
     "cordis.patch.yml",
     "lib/client.js",
     "docs/*.md",
-    "docs/screenshot.png",
+    "SECURITY.md",
     "README.md",
     "LICENSE"
   ],

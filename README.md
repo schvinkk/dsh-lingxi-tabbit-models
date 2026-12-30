@@ -173,6 +173,14 @@ src/client/         浏览器面板（侧边栏图标 + 完整页面）
 
 细节见 [docs/architecture.md](docs/architecture.md)，上游协议梳理见 [docs/upstream-protocols.md](docs/upstream-protocols.md)。
 
+## 安全与隐私
+
+- **凭据只在本机**：`wps_sid`、Tabbit `token` 与 `next-auth.session-token` 只写入 DSH 本机凭据库（`dsh-lingxi-tabbit-models/<线路>`），不进入仓库、日志、模型请求参数或第三方服务。
+- **不接触密码**：一键登录只打开官方登录页并读取登录成功后的会话 Cookie，不读取密码输入框；抓到 Cookie 后先向上游校验，校验不通过不会落库。
+- **本机接口边界**：管理面板与 OpenAI 兼容接口挂在 DSH web 服务（默认回环地址 `127.0.0.1:18632`）下。不要直接把 DSH web 端口暴露到公网；远程访问请走带认证的反向代理或 SSH 隧道。
+- **不绕过权益与限流**：只调用你本人账号已有权益，不共享账号、不绕过会员模型限制；上游返回 429 时按 `Retry-After` 退避。
+- **漏洞报告**：请勿在公开 Issue 粘贴 Cookie、JWT、账号截图或可直接利用的 PoC；报告方式见 [SECURITY.md](SECURITY.md)。
+
 ## 合规与边界（请认真读）
 
 - 这个插件 **只使用你自己的账号**，不提供、不内置、不共享任何账号或凭据；凭据永远留在本机。
@@ -192,7 +200,7 @@ pnpm run watch    # 改 src/ 时自动重建
 ```
 
 - 不要手改 `lib/`，它由 `scripts/build.mjs` 生成，并且会随仓库提交。
-- `esbuild` 固定在 `0.27.7`：`0.28.x` 解析「类字段 + generator 方法」会报错。
+- `esbuild` 固定在 `0.28.2`（已修复 Windows 开发服务器路径遍历公告 GHSA-g7r4-m6w7-qqqr；`pnpm run bundle && pnpm run gates` 已验证通过）。
 - 不声明任何 `@deepseek-ai/*` 运行时依赖，只用 `import type` + 结构化类型适配。
 
 ## 参考
