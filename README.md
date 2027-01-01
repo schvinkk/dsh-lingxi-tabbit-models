@@ -248,3 +248,11 @@ bundle 形态需要**重启 web**（插件树在启动时组装）。另外 DSH 
 - 安装方式：`pnpm` 直接从 `github:schvinkk/dsh-lingxi-tabbit-models#main` 解析安装
 
 ## License: NonCommercial-1.0，见 [LICENSE](LICENSE)。
+
+---
+
+## 许可与 GitHub 识别说明
+
+本项目按《非商业使用许可 1.0》发布（SPDX 自定义标识 `LicenseRef-Schvinkk-ZFluentK-NonCommercial-1.0`，正文见 [LICENSE](LICENSE)）：允许个人学习、教学、科研、公益与**免费**帮助他人；禁止出售、出租、收费、付费代写与任何商业使用；须保留作者署名 `Schvinkk · ZFluentK` 与防伪标识。
+
+> GitHub 的许可证识别只覆盖 OSI / Creative Commons 标准协议（均允许商用），自定义非商业许可会被归类为 **Other**；这是预期结果，并非缺少许可，一切以 `LICENSE` 正文为准。
