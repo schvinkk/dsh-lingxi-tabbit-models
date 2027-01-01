@@ -9,8 +9,9 @@
 //   1. the compaction threshold the host derives from the adapter's model info
 //   2. the size of the summary the adapter returns for the summarizer call
 import fs from 'node:fs';
+import { tabbitTokenFile, loadPlugin, compactionSrcDir } from './_live.mjs';
 
-const t = JSON.parse(fs.readFileSync('C:/Users/skevin/AppData/Local/Temp/tabbit_tok.json', 'utf8'));
+const t = JSON.parse(fs.readFileSync(tabbitTokenFile(), 'utf8'));
 const accounts = { tabbit: { token: t.token } };
 const ctx = {
   effect(fn) { ctx._cleanup = fn(); },
@@ -21,11 +22,11 @@ const ctx = {
   llm: { registerAdapter(routes, adapter) { ctx._adapters = ctx._adapters || {}; ctx._adapters[routes[0]] = adapter; return () => {}; } },
   webServer: { register: () => () => {} },
 };
-const mod = await import('file:///D:/KK%20Go/KK%20Go%20Data/profiles/web/node_modules/dsh-lingxi-tabbit-models/lib/index.js');
+const mod = await loadPlugin();
 mod.apply(ctx);
 const adapter = ctx._adapters['tabbit'];
 
-const hostDir = 'D:/KK Go/dsh/node_modules/@deepseek-ai/dsh-compaction-basic/src';
+const hostDir = compactionSrcDir();
 const cfg = fs.readFileSync(hostDir + '/config.ts', 'utf8');
 const thresholdRatio = Number(cfg.match(/const DEFAULT_THRESHOLD_RATIO = ([\d.]+)/)[1]);
 const retainRatio = Number(cfg.match(/const DEFAULT_RETAIN_RATIO = ([\d.]+)/)[1]);

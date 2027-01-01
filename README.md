@@ -208,6 +208,7 @@ pnpm run watch    # 改 src/ 时自动重建
 - 不要手改 `lib/`，它由 `scripts/build.mjs` 生成，并且会随仓库提交。
 - `esbuild` 固定在 `0.28.2`（已修复 Windows 开发服务器路径遍历公告 GHSA-g7r4-m6w7-qqqr；`pnpm run bundle && pnpm run gates` 已验证通过）。
 - 不声明任何 `@deepseek-ai/*` 运行时依赖，只用 `import type` + 结构化类型适配。
+- `test/` 下的真机联调脚本（`live-*.mjs`、`compaction-repro.mjs`、`final-verify.mjs`）通过环境变量读取本机凭据路径，仓库里不含任何个人电脑路径或用户名，用法见 [test/README.md](test/README.md)。
 
 ## 参考
 
