@@ -2,7 +2,7 @@
   "name": "dsh-lingxi-tabbit-models",
   "version": "0.1.7",
   "description": "Account-backed LLM reverse proxy for WPS Lingxi and Tabbit",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "engines": {
     "node": ">=24.9.0",
@@ -63,5 +63,6 @@
     "bundle": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "gates": "node scripts/gates/run.mjs"
-  }
+  },
+  "author": "Schvinkk · ZFluentK"
 }
