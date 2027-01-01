@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-const tok = JSON.parse(fs.readFileSync('C:/Users/skevin/AppData/Local/Temp/museai_tok.json', 'utf8'));
-const tt = JSON.parse(fs.readFileSync('C:/Users/skevin/AppData/Local/Temp/tabbit_tok.json', 'utf8'));
-const cred = fs.readFileSync('D:/KK Go/KK Go Data/.credentials.yaml', 'utf8');
+import { credentialsFile, tabbitTokenFile, museaiTokenFile, loadPlugin } from './_live.mjs';
+const tok = JSON.parse(fs.readFileSync(museaiTokenFile(), 'utf8'));
+const tt = JSON.parse(fs.readFileSync(tabbitTokenFile(), 'utf8'));
+const cred = fs.readFileSync(credentialsFile(), 'utf8');
 const m = cred.match(/dsh-lingxi-tabbit-models\/lingxi-cn:[\s\S]*?(?=\n  dsh-lingxi-tabbit-models\/lingxi-global:)/);
 const blk = m[0];
 const sid = blk.match(/sid:\s*(\S+)/)[1];
@@ -21,7 +22,7 @@ const ctx = {
   llm: { registerAdapter(routes, adapter) { ctx._adapters = ctx._adapters || {}; ctx._adapters[routes[0]] = adapter; return () => {}; } },
   webServer: { register: () => () => {} },
 };
-const mod = await import('file:///D:/KK%20Go/KK%20Go%20Data/profiles/web/node_modules/dsh-lingxi-tabbit-models/lib/index.js');
+const mod = await loadPlugin();
 mod.apply(ctx);
 
 for (const [route, model, effort] of [['lingxi-cn', 'deepseek-v4.1-flash-1214', 'high'], ['lingxi-global', 'gpt-6-luna', 'medium'], ['tabbit', 'DeepSeek-V4.1-Flash-1214', 'high']]) {

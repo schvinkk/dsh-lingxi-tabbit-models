@@ -50,6 +50,25 @@ const errors = []
     if (/type=["']password["']|prompt\(|askPassword|passwd/i.test(text)) errors.push(`${file} must not handle passwords`)
   }
 
+// no personal machine paths (Windows user profile / drive-letter absolute paths) in source or live tests
+  {
+    const { readdirSync, statSync } = await import('node:fs')
+    const skipDirs = new Set(['node_modules', '.git', 'lib', 'dist'])
+    const personalPath = /[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+/
+    const walk = (dir) => {
+      for (const name of readdirSync(dir)) {
+        if (skipDirs.has(name)) continue
+        const full = resolve(dir, name)
+        const st = statSync(full)
+        if (st.isDirectory()) { walk(full); continue }
+        if (!/\.(mjs|js|ts|tsx|json|md|yml|yaml|sh|ps1)$/.test(name)) continue
+        const text = readFileSync(full, 'utf8')
+        if (personalPath.test(text)) errors.push(`${full.slice(root.length + 1)} contains a personal Windows user path`)
+      }
+    }
+    walk(root)
+  }
+
 if (errors.length > 0) {
   console.error('[gates] failed')
   for (const error of errors) console.error('  -', error)

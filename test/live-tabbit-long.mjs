@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import { tabbitTokenFile, loadPlugin } from './_live.mjs';
 // End-to-end: a long Tabbit conversation must still answer, and a compaction
 // summarizer call must return a summary smaller than the content it replaces.
-const t = JSON.parse(fs.readFileSync('C:/Users/skevin/AppData/Local/Temp/tabbit_tok.json', 'utf8'));
+const t = JSON.parse(fs.readFileSync(tabbitTokenFile(), 'utf8'));
 const accounts = { tabbit: { token: t.token } };
 const ctx = {
   effect: (fn) => { ctx._cleanup = fn(); },
@@ -12,7 +13,7 @@ const ctx = {
   llm: { registerAdapter(routes, adapter) { ctx._adapters = ctx._adapters || {}; ctx._adapters[routes[0]] = adapter; return () => {}; } },
   webServer: { register: () => () => {} },
 };
-const mod = await import('file:///D:/KK%20Go/KK%20Go%20Data/profiles/web/node_modules/dsh-lingxi-tabbit-models/lib/index.js');
+const mod = await loadPlugin();
 mod.apply(ctx);
 const adapter = ctx._adapters['tabbit'];
 

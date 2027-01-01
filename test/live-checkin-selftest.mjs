@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import { credentialsFile, loadPlugin } from './_live.mjs';
 // Drive the real deployed bundle through its own HTTP handlers, so the test
 // exercises exactly the code the host runs.
-const raw = fs.readFileSync('D:/KK Go/KK Go Data/.credentials.yaml', 'utf8');
+const raw = fs.readFileSync(credentialsFile(), 'utf8');
 const blk = raw.match(/dsh-lingxi-tabbit-models\/lingxi-cn:[\s\S]*?(?=\n  dsh-lingxi-tabbit-models\/lingxi-global:)/)[0];
 const cnCookie = blk.replace(/^[\s\S]*?cookie:\s*/, '').split('\n').map((s) => s.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
 const cnSid = blk.match(/sid:\s*(\S+)/)[1];
@@ -33,7 +34,7 @@ const ctx = {
     },
   },
 };
-const mod = await import('file:///D:/KK%20Go/KK%20Go%20Data/profiles/web/node_modules/dsh-lingxi-tabbit-models/lib/index.js');
+const mod = await loadPlugin();
 mod.apply(ctx);
 
 const BASE = '/api/dsh-lingxi-tabbit-models';

@@ -27,6 +27,7 @@
 - 凭据只通过 DSH `ctx.credentials` 保存在本机，不进仓库、日志、浏览器 localStorage 或第三方请求。
 - 一键登录不读取、不传输、不保存密码；只在官方页面登录成功后读取会话 Cookie，并先校验再落库。
 - `/api/dsh-lingxi-tabbit-models/*` 与 OpenAI 兼容端点由 DSH web 服务承载，默认只适合回环地址使用；暴露到 LAN / 公网前必须增加认证、限流与 HTTPS。
-- 仓库门禁（`pnpm run gates`）会检查硬编码的 `wps_sid` / JWT、密码输入框和敏感词；提交前请先运行 `pnpm run gates`。
+- 仓库门禁（`pnpm run gates`）会检查硬编码的 `wps_sid` / JWT、密码输入框和敏感词，并拦截源码 / 测试里的个人 Windows 用户目录绝对路径；提交前请先运行 `pnpm run gates`。
+- `test/live-*.mjs` 等真机联调脚本不含任何本机路径：凭据文件与令牌位置一律通过环境变量传入（`LINGXI_CREDENTIALS_FILE`、`TABBIT_TOKEN_FILE`、`MUSEAI_TOKEN_FILE` 等，见 `test/README.md`），不会把电脑用户名、目录结构写进仓库。
 - 如怀疑 Cookie 泄露：立即在官方站点退出登录 / 失效会话，在面板点「删除凭据」，再重新一键登录；同时检查 DSH 与反向代理日志是否被公开。
 - 请勿把真实 Cookie 粘贴到 Issue、截图、调试日志或聊天记录。
